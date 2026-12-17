@@ -85,7 +85,7 @@ A project remembers where each video file is; it does not copy the videos. If a 
 The app builds a new video file from scratch so that trims, transitions and mixed shapes all come out clean. Longer videos take longer.
 
 **Is there a download, or do I have to build it?**
-For now you build it yourself with one command (see Build below). It needs a Mac with macOS 13 or later.
+Yes. Get `Veexy.zip` from the [latest release](https://github.com/kw3ku/veexy/releases/latest), open it, and drag Veexy into Applications. It runs on Intel and Apple silicon Macs with macOS 13 or later. You can also build it yourself (see Build below).
 
 **Does it work on Windows, iPhone or Android?**
 No. Veexy is a Mac app.

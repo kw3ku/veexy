@@ -2,16 +2,24 @@
 # Builds "Veexy.app" from Veexy.swift.
 # Usage: ./build.sh            build into this folder
 #        ./build.sh --install  also copy it into /Applications
+#        ./build.sh --release  build for Intel and Apple silicon, signed for download, as a zip
 set -euo pipefail
 cd "$(dirname "$0")"
 
 APP="Veexy.app"
+SOURCES="Veexy.swift"
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
 
-swiftc -O -parse-as-library -target "$(uname -m)-apple-macos13.0" \
-  Veexy.swift -o "$APP/Contents/MacOS/Veexy"
+ARCHS="$(uname -m)"
+[ "${1:-}" = "--release" ] && ARCHS="x86_64 arm64"
+PARTS="$(mktemp -d)"
+trap 'rm -rf "$PARTS"' EXIT
+for ARCH in $ARCHS; do
+  swiftc -O -parse-as-library -target "$ARCH-apple-macos13.0" $SOURCES -o "$PARTS/$ARCH"
+done
+lipo -create "$PARTS"/* -output "$APP/Contents/MacOS/Veexy"
 
 cat > "$APP/Contents/Info.plist" <<'EOF'
 <?xml version="1.0" encoding="UTF-8"?>
@@ -32,6 +40,16 @@ cat > "$APP/Contents/Info.plist" <<'EOF'
 </dict>
 </plist>
 EOF
+
+if [ "${1:-}" = "--release" ]; then
+  IDENTITY="$(security find-identity -v -p codesigning | awk '/Developer ID Application/ {print $2; exit}')"
+  [ -n "$IDENTITY" ] || { echo "No Developer ID Application certificate found."; exit 1; }
+  codesign --force --options runtime --timestamp --sign "$IDENTITY" "$APP"
+  codesign --verify --strict "$APP"
+  ditto -c -k --keepParent "$APP" Veexy.zip
+  echo "Built: $(pwd)/Veexy.zip (not notarized yet)"
+  exit 0
+fi
 
 IDENTITY="$(security find-identity -v -p codesigning | awk 'NR==1 && $2 ~ /^[0-9A-F]{40}$/ {print $2}')"
 if [ -z "$IDENTITY" ] || ! codesign --force --timestamp=none --sign "$IDENTITY" "$APP" 2>/dev/null; then
