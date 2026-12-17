@@ -7,7 +7,7 @@ import AVKit
 import SwiftUI
 import UniformTypeIdentifiers
 
-struct Clip: Identifiable {
+struct Clip: Identifiable, Equatable {
     let id = UUID()
     let url: URL
     let duration: Double
@@ -16,6 +16,8 @@ struct Clip: Identifiable {
     let thumbnail: NSImage?
     var trimStart: Double = 0
     var trimEnd: Double
+    var volume = 1.0
+    var cut: Cut?  // how this clip leads into the next; nil follows the main setting
 
     var length: Double { max(0, trimEnd - trimStart) }
     var isTrimmed: Bool { trimStart > 0.01 || trimEnd < duration - 0.01 }
@@ -50,6 +52,18 @@ enum Transition: String, CaseIterable, Identifiable {
     var id: String { rawValue }
     /// Crossfade and slide play the end of one clip over the start of the next.
     var overlaps: Bool { self == .crossfade || self == .slide }
+    var shortName: String { self == .none ? "Straight cut" : rawValue }
+}
+
+/// What happens between one clip and the next.
+struct Cut: Equatable, Sendable {
+    var transition = Transition.none
+    var length = 1.0
+
+    var label: String {
+        transition == .none
+            ? transition.shortName : "\(transition.shortName) · \(length.formatted()) s"
+    }
 }
 
 struct JoinError: LocalizedError {
@@ -66,10 +80,8 @@ extension OutputSize {
     var key: String { String(describing: self) }
 }
 
-/// Everything about the join besides the clips themselves.
-struct Look: Sendable {
-    var transition = Transition.none
-    var length = 1.0
+/// Everything about the join besides the clips and the cuts between them.
+struct Look: Equatable, Sendable {
     var fill = false
     var fadeEdges = false
     var keepClipSound = true
@@ -79,10 +91,14 @@ struct Look: Sendable {
 
 /// A saved project: a small text file that points at the videos and records the choices.
 struct Project: Codable {
-    struct Item: Codable {
+    struct Item: Codable, Equatable {
         var path: String
         var trimStart: Double
         var trimEnd: Double
+        // Added in 1.1. Left out when unused, so older projects still open.
+        var volume: Double?
+        var transition: String?
+        var transitionLength: Double?
     }
     var version = 1
     var clips: [Item]
@@ -101,6 +117,25 @@ struct Segment: Sendable {
     let url: URL
     let start: Double
     let end: Double
+    let volume: Double
+    let cut: Cut  // into the next clip; ignored on the last one
+}
+
+/// A clip in a project whose file was not there when the project was opened. It is kept,
+/// with its place in the order, so that saving does not lose it.
+struct MissingClip: Equatable {
+    let index: Int
+    let item: Project.Item
+}
+
+/// Everything undo and redo can bring back.
+struct Snapshot: Equatable {
+    var clips: [Clip] = []
+    var missing: [MissingClip] = []
+    var missingMusic: String?
+    var cut = Cut()
+    var look = Look()
+    var outputSize = OutputSize.matchFirst
 }
 
 /// The preview's position, kept apart from Joiner so that only the small views that
@@ -122,8 +157,16 @@ final class Joiner: ObservableObject {
     @Published var fillFrame = false { didSet { schedulePreview() } }
     @Published var fadeEdges = false { didSet { schedulePreview() } }
     @Published var keepClipSound = true { didSet { schedulePreview() } }
-    @Published var music: URL? { didSet { schedulePreview() } }
+    @Published var music: URL? {
+        didSet {
+            if music != nil { missingMusic = nil }
+            schedulePreview()
+        }
+    }
     @Published var musicVolume = 0.8 { didSet { schedulePreview() } }
+
+    @Published var missing: [MissingClip] = [] { didSet { schedulePreview() } }
+    private var missingMusic: String?
 
     /// The window's contents are saved after every change and restored at launch.
     var autosaves = true
@@ -131,10 +174,83 @@ final class Joiner: ObservableObject {
 
     private var look: Look {
         Look(
-            transition: transition, length: transitionLength, fill: fillFrame,
-            fadeEdges: fadeEdges, keepClipSound: keepClipSound, music: music,
+            fill: fillFrame, fadeEdges: fadeEdges, keepClipSound: keepClipSound, music: music,
             musicVolume: musicVolume)
     }
+
+    private var segments: [Segment] {
+        clips.indices.map { i in
+            Segment(
+                url: clips[i].url, start: clips[i].trimStart, end: clips[i].trimEnd,
+                volume: clips[i].volume, cut: cut(after: i))
+        }
+    }
+
+    /// The transition after a clip: its own if it has one, otherwise the main setting.
+    func cut(after i: Int) -> Cut {
+        clips[i].cut ?? Cut(transition: transition, length: transitionLength)
+    }
+
+    /// How long a clip plays over the start of the next one.
+    private func overlap(after i: Int) -> Double {
+        guard i < clips.count - 1, cut(after: i).transition.overlaps else { return 0 }
+        return min(cut(after: i).length, clips[i].length / 2, clips[i + 1].length / 2)
+    }
+
+    // MARK: Undo
+
+    private var undoStack: [Snapshot] = []
+    private var redoStack: [Snapshot] = []
+    private var settled = Snapshot()
+
+    private var snapshot: Snapshot {
+        Snapshot(
+            clips: clips, missing: missing, missingMusic: missingMusic,
+            cut: Cut(transition: transition, length: transitionLength), look: look,
+            outputSize: outputSize)
+    }
+
+    /// Called once changes pause, so dragging a slider makes one undo step, not dozens.
+    private func recordHistory() {
+        let now = snapshot
+        guard !restoring, now != settled else { return }
+        undoStack.append(settled)
+        if undoStack.count > 100 { undoStack.removeFirst() }
+        redoStack = []
+        settled = now
+    }
+
+    func undo() {
+        guard !isExporting, !restoring else { return }
+        recordHistory()
+        guard let previous = undoStack.popLast() else { return }
+        redoStack.append(settled)
+        show(previous)
+    }
+
+    func redo() {
+        guard !isExporting, !restoring else { return }
+        recordHistory()
+        guard let next = redoStack.popLast() else { return }
+        undoStack.append(settled)
+        show(next)
+    }
+
+    private func show(_ state: Snapshot) {
+        settled = state
+        transition = state.cut.transition
+        transitionLength = state.cut.length
+        outputSize = state.outputSize
+        fillFrame = state.look.fill
+        fadeEdges = state.look.fadeEdges
+        keepClipSound = state.look.keepClipSound
+        music = state.look.music
+        musicVolume = state.look.musicVolume
+        missing = state.missing
+        missingMusic = state.missingMusic
+        clips = state.clips
+    }
+
     @Published var previewAspect: CGFloat = 16.0 / 9.0
 
     /// Plays the joined result live, before anything is exported.
@@ -142,6 +258,7 @@ final class Joiner: ObservableObject {
     let playhead = Playhead()
     private var previewTask: Task<Void, Never>?
     private var timeObserver: Any?
+    private var previewFailed = false
 
     init() {
         let interval = CMTime(value: 1, timescale: 30)
@@ -163,10 +280,7 @@ final class Joiner: ObservableObject {
         var cursor = 0.0
         for i in clips.indices {
             starts.append(cursor)
-            cursor += clips[i].length
-            if transition.overlaps, i < clips.count - 1 {
-                cursor -= min(transitionLength, clips[i].length / 2, clips[i + 1].length / 2)
-            }
+            cursor += clips[i].length - overlap(after: i)
         }
         return starts
     }
@@ -176,6 +290,7 @@ final class Joiner: ObservableObject {
         previewTask = Task {
             try? await Task.sleep(nanoseconds: 150_000_000)
             if Task.isCancelled { return }
+            recordHistory()
             autosave()
             await rebuildPreview()
         }
@@ -189,19 +304,37 @@ final class Joiner: ObservableObject {
             return
         }
         let renderSize = outputSize.size(first: clips[0].size)
-        let segments = clips.map { Segment(url: $0.url, start: $0.trimStart, end: $0.trimEnd) }
-        guard
-            let (composition, videoComposition, audioMix) = try? await Self.build(
-                segments: segments, renderSize: renderSize, look: look), !Task.isCancelled
-        else { return }
+        let composition: AVMutableComposition
+        let videoComposition: AVMutableVideoComposition
+        let audioMix: AVMutableAudioMix?
+        do {
+            (composition, videoComposition, audioMix) = try await Self.build(
+                segments: segments, renderSize: renderSize, look: look)
+        } catch {
+            if !Task.isCancelled {
+                previewFailed = true
+                say("Could not preview: \(error.localizedDescription)", error: true)
+            }
+            return
+        }
+        if Task.isCancelled { return }
+        if previewFailed {
+            previewFailed = false
+            say("\(clips.count) video\(clips.count == 1 ? "" : "s") ready.")
+        }
         let item = AVPlayerItem(asset: composition)
         item.videoComposition = videoComposition
         item.audioMix = audioMix
         let position = min(playhead.time, max(0, totalDuration - 0.05))
+        let wasPlaying = player.rate != 0
         player.pause()
         player.replaceCurrentItem(with: item)
         previewAspect = renderSize.width / renderSize.height
         seek(to: position)
+        if wasPlaying {
+            player.play()
+            playhead.isPlaying = true
+        }
     }
 
     func seek(to seconds: Double) {
@@ -237,13 +370,7 @@ final class Joiner: ObservableObject {
 
     /// Length of the joined video, allowing for clips that overlap during a transition.
     var totalDuration: Double {
-        var total = clips.reduce(0) { $0 + $1.length }
-        if transition.overlaps, clips.count > 1 {
-            for i in 0..<(clips.count - 1) {
-                total -= min(transitionLength, clips[i].length / 2, clips[i + 1].length / 2)
-            }
-        }
-        return total
+        clips.indices.reduce(0) { $0 + clips[$1].length - overlap(after: $1) }
     }
 
     private func say(_ text: String, error: Bool = false) {
@@ -251,23 +378,39 @@ final class Joiner: ObservableObject {
         isError = error
     }
 
-    func setTrim(id: Clip.ID, start: Double, end: Double) {
+    func edit(id: Clip.ID, start: Double, end: Double, volume: Double) {
         guard let i = clips.firstIndex(where: { $0.id == id }) else { return }
-        clips[i].trimStart = max(0, start)
-        clips[i].trimEnd = min(clips[i].duration, end)
+        var clip = clips[i]
+        clip.trimStart = max(0, start)
+        clip.trimEnd = min(clip.duration, end)
+        clip.volume = min(1, max(0, volume))
+        clips[i] = clip
+    }
+
+    /// Gives one cut its own transition, or with nil goes back to the main setting.
+    func setCut(_ cut: Cut?, after id: Clip.ID) {
+        guard let i = clips.firstIndex(where: { $0.id == id }) else { return }
+        clips[i].cut = cut
     }
 
     // MARK: Adding clips
 
     func add(_ urls: [URL]) async {
         var failed: [String] = []
+        var loaded: [Clip] = []
+        say("Reading \(urls.count) video\(urls.count == 1 ? "" : "s")…")
         for url in urls {
             if let clip = await Self.loadClip(url) {
-                clips.append(clip)
+                loaded.append(clip)
             } else {
                 failed.append(url.lastPathComponent)
             }
         }
+        let added = Set(loaded.map(\.url.path))
+        if missing.contains(where: { added.contains($0.item.path) }) {
+            missing.removeAll { added.contains($0.item.path) }
+        }
+        clips += loaded
         if failed.isEmpty {
             say("\(clips.count) video\(clips.count == 1 ? "" : "s") ready.")
         } else {
@@ -275,10 +418,27 @@ final class Joiner: ObservableObject {
         }
     }
 
+    /// Uses a song, or the sound of a video, as the music. Says so if there is no sound in it.
+    func setMusic(_ url: URL) async {
+        let name = url.lastPathComponent
+        do {
+            let tracks = try await AVURLAsset(url: url).loadTracks(withMediaType: .audio)
+            guard !tracks.isEmpty else {
+                say("\(name) has no sound in it, so it cannot be used as music.", error: true)
+                return
+            }
+            music = url
+            say("Added \(name) as music.")
+        } catch {
+            say("Could not read \(name): \(error.localizedDescription)", error: true)
+        }
+    }
+
     nonisolated private static func loadClip(_ url: URL) async -> Clip? {
         let asset = AVURLAsset(url: url)
         guard let track = try? await asset.loadTracks(withMediaType: .video).first,
-            let duration = try? await asset.load(.duration),
+            // The picture's own length: a file's sound can run on after the picture ends.
+            let duration = try? await track.load(.timeRange).duration,
             let (natural, transform) = try? await track.load(.naturalSize, .preferredTransform),
             duration.seconds.isFinite, duration.seconds > 0
         else { return nil }
@@ -303,6 +463,14 @@ final class Joiner: ObservableObject {
 
     func join(to output: URL) async {
         guard !isExporting, !clips.isEmpty else { return }
+        lastErrorDetail = ""
+        for source in clips.map(\.url) + [music].compactMap({ $0 })
+        where Self.sameFile(source, output) {
+            say(
+                "\(output.lastPathComponent) is one of the files in this project. "
+                    + "Choose another name so the original is not replaced.", error: true)
+            return
+        }
 
         // Rough size of the result: each file's size, scaled by how much of it is kept.
         let needed = clips.reduce(Int64(0)) {
@@ -332,19 +500,23 @@ final class Joiner: ObservableObject {
 
         do {
             let renderSize = outputSize.size(first: clips[0].size)
-            let segments = clips.map {
-                Segment(url: $0.url, start: $0.trimStart, end: $0.trimEnd)
-            }
             let (composition, videoComposition, audioMix) = try await Self.build(
                 segments: segments, renderSize: renderSize, look: look)
             guard
                 let session = AVAssetExportSession(
                     asset: composition, presetName: AVAssetExportPresetHighestQuality)
             else { throw JoinError(text: "this Mac cannot export these videos") }
-            try? FileManager.default.removeItem(at: output)
+            // Write somewhere temporary on the same disk first. A file already at the chosen
+            // place is only replaced once the new one is complete.
+            let files = FileManager.default
+            let temporary = try files.url(
+                for: .itemReplacementDirectory, in: .userDomainMask, appropriateFor: output,
+                create: true)
+            defer { try? files.removeItem(at: temporary) }
+            let partial = temporary.appendingPathComponent("joined.mp4")
             session.videoComposition = videoComposition
             session.audioMix = audioMix
-            session.outputURL = output
+            session.outputURL = partial
             session.outputFileType = .mp4
             session.shouldOptimizeForNetworkUse = true
             self.session = session
@@ -360,16 +532,20 @@ final class Joiner: ObservableObject {
 
             switch session.status {
             case .completed:
+                if files.fileExists(atPath: output.path) {
+                    _ = try files.replaceItemAt(
+                        output, withItemAt: partial, options: .usingNewMetadataOnly)
+                } else {
+                    try files.moveItem(at: partial, to: output)
+                }
                 progress = 1
                 lastOutput = output
                 say(
                     "Saved \(output.lastPathComponent) "
                         + "(\(Self.format(totalDuration)), \(clips.count) videos).")
             case .cancelled:
-                try? FileManager.default.removeItem(at: output)
                 say("Cancelled.")
             default:
-                try? FileManager.default.removeItem(at: output)
                 throw session.error ?? JoinError(text: "export failed")
             }
         } catch {
@@ -381,6 +557,16 @@ final class Joiner: ObservableObject {
     var lastErrorDetail = ""
 
     func cancel() { session?.cancelExport() }
+
+    private static func sameFile(_ a: URL, _ b: URL) -> Bool {
+        func identity(_ url: URL) -> NSObjectProtocol? {
+            let fresh = URL(fileURLWithPath: url.path).resolvingSymlinksInPath()
+            return try? fresh.resourceValues(forKeys: [.fileResourceIdentifierKey])
+                .fileResourceIdentifier
+        }
+        guard let x = identity(a), let y = identity(b) else { return false }
+        return x.isEqual(y)
+    }
 
     private struct Source {
         let asset: AVURLAsset  // kept alive: its tracks are unusable once it is released
@@ -399,9 +585,6 @@ final class Joiner: ObservableObject {
     nonisolated private static func build(
         segments: [Segment], renderSize: CGSize, look: Look
     ) async throws -> (AVMutableComposition, AVMutableVideoComposition, AVMutableAudioMix?) {
-        let transition = look.transition
-        let length = look.length
-
         // 1. Read every clip.
         var sources: [Source] = []
         for segment in segments {
@@ -459,18 +642,19 @@ final class Joiner: ObservableObject {
         func seconds(_ s: Double) -> CMTime { CMTime(seconds: s, preferredTimescale: 600) }
         var boundary: [CMTime] = []
         if count > 1 {
-            let asked = seconds(transition == .fadeBlack ? length / 2 : length)
             for i in 0..<(count - 1) {
+                let cut = segments[i].cut
+                let asked = seconds(cut.transition == .fadeBlack ? cut.length / 2 : cut.length)
                 let limit = CMTimeMinimum(
                     half(sources[i].range.duration), half(sources[i + 1].range.duration))
-                boundary.append(transition == .none ? .zero : CMTimeMinimum(asked, limit))
+                boundary.append(cut.transition == .none ? .zero : CMTimeMinimum(asked, limit))
             }
         }
         func overlap(_ i: Int) -> CMTime {
-            transition.overlaps && i >= 0 && i < boundary.count ? boundary[i] : .zero
+            i >= 0 && i < boundary.count && segments[i].cut.transition.overlaps ? boundary[i] : .zero
         }
         func fade(_ i: Int) -> CMTime {
-            transition == .fadeBlack && i >= 0 && i < boundary.count ? boundary[i] : .zero
+            i >= 0 && i < boundary.count && segments[i].cut.transition == .fadeBlack ? boundary[i] : .zero
         }
         // Fade from black at the very start and to black at the very end.
         var edgeIn = CMTime.zero
@@ -555,7 +739,7 @@ final class Joiner: ObservableObject {
                     assetTrack: videoTracks[(i + 1) % 2])
                 if let crop = source.crop { outgoing.setCropRectangle(crop, at: range.start) }
                 if let crop = next.crop { incoming.setCropRectangle(crop, at: range.start) }
-                if transition == .slide {
+                if segments[i].cut.transition == .slide {
                     outgoing.setTransformRamp(
                         fromStart: source.fit,
                         toEnd: source.fit.concatenating(
@@ -578,39 +762,35 @@ final class Joiner: ObservableObject {
             }
         }
 
-        // 5. Fade the clips' sound along with the picture.
+        // 5. Set each clip's volume, and fade its sound along with the picture. Every clip
+        //    states its own volume, because the one before it on the same track may have
+        //    left the track silent.
         let parameters = audioTracks.map { AVMutableAudioMixInputParameters(track: $0) }
         var needsMix = false
-        if transition != .none, count > 1 {
-            for i in 0..<(count - 1) {
-                let outRange: CMTimeRange
-                let inRange: CMTimeRange
-                if transition.overlaps {
-                    outRange = CMTimeRange(start: starts[i + 1], duration: overlap(i))
-                    inRange = outRange
-                } else {
-                    outRange = CMTimeRange(start: starts[i + 1] - fade(i), duration: fade(i))
-                    inRange = CMTimeRange(start: starts[i + 1], duration: fade(i))
-                }
-                guard outRange.duration > .zero else { continue }
-                parameters[i % 2].setVolumeRamp(
-                    fromStartVolume: 1, toEndVolume: 0, timeRange: outRange)
-                parameters[(i + 1) % 2].setVolumeRamp(
-                    fromStartVolume: 0, toEndVolume: 1, timeRange: inRange)
-                needsMix = true
+        for (i, source) in sources.enumerated() {
+            let track = parameters[i % 2]
+            let volume = Float(segments[i].volume)
+            let fadeIn = i == 0 ? edgeIn : overlap(i - 1) + fade(i - 1)
+            let fadeOut = i == count - 1 ? edgeOut : overlap(i) + fade(i)
+            let end = starts[i] + source.range.duration
+            if fadeIn > .zero {
+                track.setVolumeRamp(
+                    fromStartVolume: 0, toEndVolume: volume,
+                    timeRange: CMTimeRange(start: starts[i], duration: fadeIn))
             }
-        }
-        if edgeIn > .zero {
-            parameters[0].setVolumeRamp(
-                fromStartVolume: 0, toEndVolume: 1,
-                timeRange: CMTimeRange(start: .zero, duration: edgeIn))
-            needsMix = true
-        }
-        if edgeOut > .zero {
-            parameters[(count - 1) % 2].setVolumeRamp(
-                fromStartVolume: 1, toEndVolume: 0,
-                timeRange: CMTimeRange(start: total - edgeOut, duration: edgeOut))
-            needsMix = true
+            // A level "ramp" holds the volume steady. Separate setVolume points would
+            // glide from one clip's volume to the next one's.
+            let steady = CMTimeRange(start: starts[i] + fadeIn, end: end - fadeOut)
+            if steady.duration > .zero {
+                track.setVolumeRamp(
+                    fromStartVolume: volume, toEndVolume: volume, timeRange: steady)
+            }
+            if fadeOut > .zero {
+                track.setVolumeRamp(
+                    fromStartVolume: volume, toEndVolume: 0,
+                    timeRange: CMTimeRange(start: end - fadeOut, duration: fadeOut))
+            }
+            if volume != 1 || fadeIn > .zero || fadeOut > .zero { needsMix = true }
         }
         var mixInputs = zip(audioTracks, parameters).filter { !$0.0.segments.isEmpty }.map(\.1)
 
@@ -678,13 +858,19 @@ final class Joiner: ObservableObject {
     /// Everything needed to rebuild the window as it is now. Clips are stored as file
     /// paths; the videos themselves are not copied.
     var project: Project {
-        Project(
-            clips: clips.map {
-                Project.Item(path: $0.url.path, trimStart: $0.trimStart, trimEnd: $0.trimEnd)
-            },
+        var items = clips.map { clip in
+            Project.Item(
+                path: clip.url.path, trimStart: clip.trimStart, trimEnd: clip.trimEnd,
+                volume: clip.volume == 1 ? nil : clip.volume,
+                transition: clip.cut?.transition.key, transitionLength: clip.cut?.length)
+        }
+        for gone in missing { items.insert(gone.item, at: min(gone.index, items.count)) }
+        return Project(
+            clips: items,
             transition: transition.key, transitionLength: transitionLength,
             outputSize: outputSize.key, fillFrame: fillFrame, fadeEdges: fadeEdges,
-            keepClipSound: keepClipSound, music: music?.path, musicVolume: musicVolume)
+            keepClipSound: keepClipSound, music: music?.path ?? missingMusic,
+            musicVolume: musicVolume)
     }
 
     private static var autosaveURL: URL? {
@@ -700,7 +886,7 @@ final class Joiner: ObservableObject {
         try encoder.encode(project).write(to: url, options: .atomic)
     }
 
-    private func autosave() {
+    func autosave() {
         guard autosaves, !restoring, let url = Self.autosaveURL else { return }
         try? write(project, to: url)
     }
@@ -715,6 +901,7 @@ final class Joiner: ObservableObject {
     }
 
     func open(_ url: URL) async {
+        guard !isExporting else { return }
         do {
             let project = try JSONDecoder().decode(Project.self, from: Data(contentsOf: url))
             let missing = await apply(project)
@@ -735,6 +922,8 @@ final class Joiner: ObservableObject {
             !project.clips.isEmpty
         else { return }
         let missing = await apply(project)
+        settled = snapshot  // nothing to undo yet
+        undoStack = []
         if missing.isEmpty {
             say("Picked up where you left off. File > New Project starts fresh.")
         } else {
@@ -747,7 +936,9 @@ final class Joiner: ObservableObject {
     func reset() {
         guard !isExporting else { return }
         clips = []
+        missing = []
         music = nil
+        missingMusic = nil
         transition = .none
         transitionLength = 1
         outputSize = .matchFirst
@@ -767,15 +958,24 @@ final class Joiner: ObservableObject {
             autosave()
         }
         var missing: [String] = []
+        var gone: [MissingClip] = []
         var loaded: [Clip] = []
-        for item in project.clips {
+        for (index, item) in project.clips.enumerated() {
             let url = URL(fileURLWithPath: item.path)
             guard var clip = await Self.loadClip(url) else {
                 missing.append(url.lastPathComponent)
+                gone.append(MissingClip(index: index, item: item))
                 continue
             }
             clip.trimStart = min(max(0, item.trimStart), max(0, clip.duration - 0.1))
             clip.trimEnd = min(clip.duration, max(item.trimEnd, clip.trimStart + 0.1))
+            clip.volume = min(1, max(0, item.volume ?? 1))
+            if let key = item.transition,
+                let own = Transition.allCases.first(where: { $0.key == key })
+            {
+                clip.cut = Cut(
+                    transition: own, length: item.transitionLength ?? project.transitionLength)
+            }
             loaded.append(clip)
         }
         transition = Transition.allCases.first { $0.key == project.transition } ?? .none
@@ -786,13 +986,16 @@ final class Joiner: ObservableObject {
         keepClipSound = project.keepClipSound
         musicVolume = min(1, max(0, project.musicVolume))
         music = nil
+        missingMusic = nil
         if let path = project.music {
             if FileManager.default.fileExists(atPath: path) {
                 music = URL(fileURLWithPath: path)
             } else {
                 missing.append(URL(fileURLWithPath: path).lastPathComponent)
+                missingMusic = path
             }
         }
+        self.missing = gone
         clips = loaded
         return missing
     }
@@ -825,22 +1028,52 @@ struct PlayerView: NSViewRepresentable {
     func updateNSView(_ view: AVPlayerView, context: Context) {}
 }
 
+/// The trim window's player, with its position for the timer.
+@MainActor
+final class TrimPlayer: ObservableObject {
+    let player: AVPlayer
+    @Published var time = 0.0
+    @Published var isPlaying = false
+    private var observer: Any?
+
+    init(url: URL) {
+        player = AVPlayer(url: url)
+        observer = player.addPeriodicTimeObserver(
+            forInterval: CMTime(value: 1, timescale: 20), queue: .main
+        ) { [weak self] time in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                if time.seconds.isFinite { self.time = time.seconds }
+                self.isPlaying = self.player.rate != 0
+            }
+        }
+    }
+
+    deinit {
+        if let observer { player.removeTimeObserver(observer) }
+    }
+}
+
 struct TrimSheet: View {
     let clip: Clip
-    let onDone: (Double, Double) -> Void
+    let onDone: (Double, Double, Double) -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var start: Double
     @State private var end: Double
-    @State private var player: AVPlayer
+    @State private var volume: Double
+    @StateObject private var clock: TrimPlayer
+    @State private var paused = false
+    private var player: AVPlayer { clock.player }
 
     private let minimum = 0.1
 
-    init(clip: Clip, onDone: @escaping (Double, Double) -> Void) {
+    init(clip: Clip, onDone: @escaping (Double, Double, Double) -> Void) {
         self.clip = clip
         self.onDone = onDone
         _start = State(initialValue: clip.trimStart)
         _end = State(initialValue: clip.trimEnd)
-        _player = State(initialValue: AVPlayer(url: clip.url))
+        _volume = State(initialValue: clip.volume)
+        _clock = StateObject(wrappedValue: TrimPlayer(url: clip.url))
     }
 
     var body: some View {
@@ -851,12 +1084,25 @@ struct TrimSheet: View {
                 .frame(width: 600, height: 338)
                 .clipShape(RoundedRectangle(cornerRadius: 6))
 
+            timer
+
             row("Start", value: $start) {
                 start = max(0, min(playhead, end - minimum))
             }
             row("End", value: $end) {
                 end = min(clip.duration, max(playhead, start + minimum))
             }
+            HStack {
+                Text("Sound").frame(width: 46, alignment: .leading)
+                Image(systemName: volume == 0 ? "speaker.slash.fill" : "speaker.wave.2.fill")
+                    .foregroundStyle(.secondary)
+                    .frame(width: 20)
+                Slider(value: $volume, in: 0...1).frame(width: 180)
+                Text("\(Int((volume * 100).rounded()))%")
+                    .font(.body.monospacedDigit())
+                Spacer()
+            }
+            .help("How loud this clip is in the joined video")
 
             HStack {
                 Text(
@@ -865,14 +1111,26 @@ struct TrimSheet: View {
                 )
                 .foregroundStyle(.secondary)
                 Spacer()
-                Button("Play selection") { playSelection() }
+                Button(clock.isPlaying ? "Pause" : paused ? "Resume" : "Play selection") {
+                    if clock.isPlaying {
+                        player.pause()
+                        paused = true
+                    } else if paused {
+                        player.currentItem?.forwardPlaybackEndTime = time(end)
+                        player.play()
+                        paused = false
+                    } else {
+                        playSelection()
+                    }
+                }
                 Button("Reset") {
                     start = 0
                     end = clip.duration
+                    volume = 1
                 }
                 Button("Cancel") { dismiss() }
                 Button("Done") {
-                    onDone(start, end)
+                    onDone(start, end, volume)
                     dismiss()
                 }
                 .keyboardShortcut(.defaultAction)
@@ -887,15 +1145,40 @@ struct TrimSheet: View {
             if value < start + minimum { end = min(clip.duration, start + minimum) }
             seek(end)
         }
-        .onAppear { seek(start) }
+        .onChange(of: volume) { value in player.volume = Float(value) }
+        .onAppear {
+            player.volume = Float(volume)
+            seek(start)
+        }
         .onDisappear { player.pause() }
+    }
+
+    /// What is playing now: how far into the part being kept, and where that is in the file.
+    private var timer: some View {
+        let kept = max(end - start, minimum)
+        let played = min(max(0, clock.time - start), kept)
+        return VStack(spacing: 6) {
+            HStack {
+                Image(systemName: clock.isPlaying ? "play.fill" : "pause.fill")
+                    .foregroundStyle(clock.isPlaying ? Color.accentColor : .secondary)
+                    .frame(width: 18)
+                Text("\(Joiner.formatPrecise(played)) / \(Joiner.formatPrecise(end - start))")
+                    .font(.title3.monospacedDigit().bold())
+                Text("of the part you keep").foregroundStyle(.secondary)
+                Spacer()
+                Text("\(Joiner.formatPrecise(clock.time)) in the original")
+                    .font(.callout.monospacedDigit())
+                    .foregroundStyle(.secondary)
+            }
+            ProgressView(value: played, total: kept)
+        }
     }
 
     private func row(_ title: String, value: Binding<Double>, setToPlayhead: @escaping () -> Void)
         -> some View
     {
         HStack {
-            Text(title).frame(width: 36, alignment: .leading)
+            Text(title).frame(width: 46, alignment: .leading)
             Slider(value: value, in: 0...max(clip.duration, minimum))
             Text(Joiner.formatPrecise(value.wrappedValue))
                 .font(.body.monospacedDigit())
@@ -916,6 +1199,7 @@ struct TrimSheet: View {
 
     private func seek(_ seconds: Double) {
         player.pause()
+        paused = false
         player.currentItem?.forwardPlaybackEndTime = .invalid
         player.seek(to: time(seconds), toleranceBefore: .zero, toleranceAfter: .zero)
     }
@@ -1070,8 +1354,8 @@ struct ContentView: View {
         }
         .frame(minWidth: 1040, minHeight: 730)
         .sheet(item: $trimming) { clip in
-            TrimSheet(clip: clip) { start, end in
-                joiner.setTrim(id: clip.id, start: start, end: end)
+            TrimSheet(clip: clip) { start, end, volume in
+                joiner.edit(id: clip.id, start: start, end: end, volume: volume)
             }
         }
     }
@@ -1110,8 +1394,26 @@ struct ContentView: View {
                 .disabled(joiner.isExporting)
             }
             clipList
+            if !joiner.missing.isEmpty {
+                HStack {
+                    Label(
+                        "\(joiner.missing.count) missing",
+                        systemImage: "exclamationmark.triangle.fill"
+                    )
+                    .foregroundStyle(.orange)
+                    Spacer()
+                    Button("Forget") { joiner.missing = [] }
+                        .disabled(joiner.isExporting)
+                }
+                .font(.callout)
+                .help(
+                    "Could not find: "
+                        + joiner.missing.map { ($0.item.path as NSString).lastPathComponent }
+                        .joined(separator: ", ")
+                        + ". They come back if the files are there next time you open this.")
+            }
             if !joiner.clips.isEmpty {
-                Text("Drag a clip to reorder  ·  scissors to trim")
+                Text("Drag a clip to reorder  ·  scissors to trim and set volume")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, alignment: .center)
@@ -1125,56 +1427,59 @@ struct ContentView: View {
         ZStack {
             List {
                 ForEach(Array(joiner.clips.enumerated()), id: \.element.id) { index, clip in
-                    HStack(spacing: 10) {
-                        Text("\(index + 1)")
-                            .font(.callout.monospacedDigit())
-                            .foregroundStyle(.secondary)
-                            .frame(width: 18, alignment: .trailing)
-                        Group {
-                            if let image = clip.thumbnail {
-                                Image(nsImage: image).resizable().scaledToFit()
-                            } else {
-                                Color.gray.opacity(0.3)
+                    VStack(spacing: 5) {
+                        HStack(spacing: 10) {
+                            Text("\(index + 1)")
+                                .font(.callout.monospacedDigit())
+                                .foregroundStyle(.secondary)
+                                .frame(width: 18, alignment: .trailing)
+                            Group {
+                                if let image = clip.thumbnail {
+                                    Image(nsImage: image).resizable().scaledToFit()
+                                } else {
+                                    Color.gray.opacity(0.3)
+                                }
                             }
+                            .frame(width: 64, height: 40)
+                            .background(Color.black)
+                            .clipShape(RoundedRectangle(cornerRadius: 6))
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(clip.url.lastPathComponent).lineLimit(1).truncationMode(.middle)
+                                Text(detail(for: clip))
+                                    .font(.caption)
+                                    .lineLimit(1)
+                                    .foregroundStyle(clip.isTrimmed ? Color.accentColor : .secondary)
+                            }
+                            Spacer(minLength: 4)
+                            Button {
+                                joiner.player.pause()
+                                trimming = clip
+                            } label: {
+                                Image(systemName: "scissors")
+                                    .foregroundStyle(clip.isTrimmed ? Color.accentColor : .secondary)
+                            }
+                            .buttonStyle(.borderless)
+                            .help("Trim this clip or change its volume")
+                            .disabled(joiner.isExporting)
+                            Button {
+                                joiner.clips.removeAll { $0.id == clip.id }
+                            } label: {
+                                Image(systemName: "xmark.circle.fill")
+                            }
+                            .buttonStyle(.plain)
+                            .foregroundStyle(.secondary)
+                            .help("Remove")
+                            .disabled(joiner.isExporting)
                         }
-                        .frame(width: 64, height: 40)
-                        .background(Color.black)
-                        .clipShape(RoundedRectangle(cornerRadius: 6))
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(clip.url.lastPathComponent).lineLimit(1).truncationMode(.middle)
-                            Text(detail(for: clip))
-                                .font(.caption)
-                                .lineLimit(1)
-                                .foregroundStyle(clip.isTrimmed ? Color.accentColor : .secondary)
-                        }
-                        Spacer(minLength: 4)
-                        Button {
-                            joiner.player.pause()
-                            trimming = clip
-                        } label: {
-                            Image(systemName: "scissors")
-                                .foregroundStyle(clip.isTrimmed ? Color.accentColor : .secondary)
-                        }
-                        .buttonStyle(.borderless)
-                        .help("Trim this clip")
-                        .disabled(joiner.isExporting)
-                        Button {
-                            joiner.clips.removeAll { $0.id == clip.id }
-                        } label: {
-                            Image(systemName: "xmark.circle.fill")
-                        }
-                        .buttonStyle(.plain)
-                        .foregroundStyle(.secondary)
-                        .help("Remove")
-                        .disabled(joiner.isExporting)
+                        .padding(.vertical, 7)
+                        .padding(.horizontal, 8)
+                        .background(
+                            RoundedRectangle(cornerRadius: 9)
+                                .fill(Color(nsColor: .controlBackgroundColor))
+                                .shadow(color: .black.opacity(0.07), radius: 1.5, y: 1)
+                        )
+                        if index < joiner.clips.count - 1 { cutMenu(after: index, clip: clip) }
                     }
-                    .padding(.vertical, 7)
-                    .padding(.horizontal, 8)
-                    .background(
-                        RoundedRectangle(cornerRadius: 9)
-                            .fill(Color(nsColor: .controlBackgroundColor))
-                            .shadow(color: .black.opacity(0.07), radius: 1.5, y: 1)
-                    )
                     .listRowSeparator(.hidden)
                     .listRowBackground(Color.clear)
                     .listRowInsets(EdgeInsets(top: 3, leading: 2, bottom: 3, trailing: 2))
@@ -1208,6 +1513,59 @@ struct ContentView: View {
             Task { await joiner.add(urls) }
             return true
         }
+    }
+
+    /// Sits between two clips and changes just the cut between them.
+    private func cutMenu(after index: Int, clip: Clip) -> some View {
+        let cut = joiner.cut(after: index)
+        let main = Cut(transition: joiner.transition, length: joiner.transitionLength)
+        return Menu {
+            Toggle(
+                "Same as main setting (\(main.label))",
+                isOn: Binding(
+                    get: { clip.cut == nil },
+                    set: { _ in joiner.setCut(nil, after: clip.id) }))
+            Divider()
+            ForEach(Transition.allCases) { kind in
+                Toggle(
+                    kind.shortName,
+                    isOn: Binding(
+                        get: { clip.cut?.transition == kind },
+                        set: { _ in
+                            joiner.setCut(
+                                Cut(transition: kind, length: cut.length), after: clip.id)
+                        }))
+            }
+            Divider()
+            Menu("Length") {
+                ForEach([0.5, 1, 1.5, 2], id: \.self) { length in
+                    Toggle(
+                        "\(length.formatted()) s",
+                        isOn: Binding(
+                            get: { cut.length == length },
+                            set: { _ in
+                                joiner.setCut(
+                                    Cut(transition: cut.transition, length: length),
+                                    after: clip.id)
+                            }))
+                }
+            }
+            .disabled(cut.transition == .none)
+        } label: {
+            HStack(spacing: 4) {
+                Text(cut.label)
+                Image(systemName: "chevron.down").imageScale(.small)
+            }
+            .font(.caption.weight(clip.cut == nil ? .regular : .semibold))
+            .foregroundStyle(clip.cut == nil ? Color.secondary : Color.accentColor)
+            .contentShape(Rectangle())
+        }
+        .menuStyle(.button)
+        .buttonStyle(.plain)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .help("Change the transition between these two clips only")
+        .disabled(joiner.isExporting)
     }
 
     // MARK: Right side: preview, timeline, settings
@@ -1254,6 +1612,7 @@ struct ContentView: View {
                     .labelsHidden()
                     .frame(width: 120)
                     .disabled(joiner.transition == .none)
+                    .help("Used for every cut, except ones changed in the clip list")
                     Toggle("Fade in and out", isOn: $joiner.fadeEdges)
                         .help("Fade from black at the very start and to black at the very end")
                         .padding(.leading, 8)
@@ -1299,11 +1658,21 @@ struct ContentView: View {
                             .help("Music volume")
                     } else {
                         Button("Add music…") { chooseMusic() }
+                            .help("Choose a song, or a video to use its sound")
+                        Text("or drop a song or video here")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
                     }
                     Toggle("Keep clip sound", isOn: $joiner.keepClipSound)
                         .help("Turn off to hear only the music")
                         .padding(.leading, 8)
                     Spacer()
+                }
+                .contentShape(Rectangle())
+                .dropDestination(for: URL.self) { urls, _ in
+                    guard !joiner.isExporting, let url = urls.first else { return false }
+                    Task { await joiner.setMusic(url) }
+                    return true
                 }
             }
             .padding(.horizontal, 14)
@@ -1347,11 +1716,17 @@ struct ContentView: View {
 
     private func detail(for clip: Clip) -> String {
         let shape = "\(Int(clip.size.width)) × \(Int(clip.size.height))"
-        if clip.isTrimmed {
-            return "\(Joiner.format(clip.length)) kept of \(Joiner.format(clip.duration))"
-                + "  ·  \(shape)"
+        var parts = [
+            clip.isTrimmed && clip.volume == 1
+                ? "\(Joiner.format(clip.length)) of \(Joiner.format(clip.duration))"
+                : Joiner.format(clip.length)
+        ]
+        if clip.volume < 1 {
+            parts.append(clip.volume == 0 ? "muted" : "\(Int((clip.volume * 100).rounded()))% sound")
         }
-        return "\(Joiner.format(clip.duration))  ·  \(shape)"
+        // There is only room for the shape when there is nothing more important to say.
+        if parts.count == 1, !clip.isTrimmed { parts.append(shape) }
+        return parts.joined(separator: " · ")
     }
 
     private func chooseVideos() {
@@ -1370,9 +1745,14 @@ struct ContentView: View {
         let panel = NSOpenPanel()
         panel.allowsMultipleSelection = false
         panel.canChooseDirectories = false
-        panel.allowedContentTypes = [.audio, .movie]
+        panel.allowedContentTypes = [.audio, .movie, .video, .mpeg4Movie, .mpeg4Audio]
+        panel.message = "Choose a song, or a video (such as an MP4) to use its sound."
+        // Start where the clips are, rather than wherever a dialog was last used.
+        panel.directoryURL = joiner.clips.last?.url.deletingLastPathComponent()
         panel.prompt = "Use as music"
-        if panel.runModal() == .OK { joiner.music = panel.url }
+        if panel.runModal() == .OK, let url = panel.url {
+            Task { await joiner.setMusic(url) }
+        }
     }
 
     private func chooseOutput() {
@@ -1413,6 +1793,18 @@ enum ProjectPanels {
 final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
 
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        guard Joiner.shared.isExporting else { return .terminateNow }
+        let alert = NSAlert()
+        alert.messageText = "Veexy is still joining your videos."
+        alert.informativeText = "If you quit now, the joined video will not be saved."
+        alert.addButton(withTitle: "Keep joining")
+        alert.addButton(withTitle: "Quit anyway")
+        return alert.runModal() == .alertFirstButtonReturn ? .terminateCancel : .terminateNow
+    }
+
+    func applicationWillTerminate(_ notification: Notification) { Joiner.shared.autosave() }
+
     // Self-test: `--selftest <transition> <seconds> <trim start,end of clip 1 or -> <result file>
     // <output.mp4> <input>...` joins without the window and quits.
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -1432,6 +1824,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 joiner.autosaves = false
                 await joiner.open(URL(fileURLWithPath: args[i + 1]))
                 let opened = joiner.message
+                // Saved again straight away, so tests can check that nothing is lost.
+                joiner.save(to: URL(fileURLWithPath: args[i + 2] + ".veexy"))
                 await joiner.join(to: URL(fileURLWithPath: args[i + 3]))
                 let line =
                     "\(joiner.isError ? "ERROR" : "OK"): \(opened) \(joiner.message) "
@@ -1441,12 +1835,57 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
             return
         }
-        // Layout check: `--snapshot <png> <input>...` loads clips and saves a picture of the window.
+        // Music test: `--selftest-music <result file> <music>`.
+        if let i = args.firstIndex(of: "--selftest-music"), args.count > i + 2 {
+            Task { @MainActor in
+                let joiner = Joiner.shared
+                await joiner.setMusic(URL(fileURLWithPath: args[i + 2]))
+                try? "\(joiner.music?.lastPathComponent ?? "none"): \(joiner.message)"
+                    .write(toFile: args[i + 1], atomically: true, encoding: .utf8)
+                NSApp.terminate(nil)
+            }
+            return
+        }
+        // Undo test: `--selftest-undo <result file> <input>...`.
+        if let i = args.firstIndex(of: "--selftest-undo"), args.count > i + 2 {
+            let inputs = args[(i + 2)...].map { URL(fileURLWithPath: $0) }
+            Task { @MainActor in
+                let joiner = Joiner.shared
+                func settle() async { try? await Task.sleep(nanoseconds: 600_000_000) }
+                var states: [String] = []
+                @MainActor func note() {
+                    states.append(
+                        "\(joiner.clips.count) \(joiner.transition.key) "
+                            + "\(joiner.clips.first?.cut?.transition.key ?? "main")")
+                }
+                await joiner.add(inputs)
+                await settle()
+                joiner.transition = .crossfade
+                await settle()
+                joiner.setCut(Cut(transition: .slide, length: 1), after: joiner.clips[0].id)
+                await settle()
+                joiner.reset()
+                note()
+                for _ in 0..<5 { joiner.undo(); await settle(); note() }
+                for _ in 0..<5 { joiner.redo(); await settle(); note() }
+                try? states.joined(separator: "\n")
+                    .write(toFile: args[i + 1], atomically: true, encoding: .utf8)
+                NSApp.terminate(nil)
+            }
+            return
+        }
+        // Layout check: `-NSTreatUnknownArgumentsAsOpen NO --snapshot <png> <input>...` loads
+        // clips, or one .veexy project, and saves a picture of the window. Without the first
+        // option macOS opens the inputs as documents and shows no window.
         if let i = args.firstIndex(of: "--snapshot"), args.count > i + 1 {
             let inputs = args[(i + 2)...].map { URL(fileURLWithPath: $0) }
             Task { @MainActor in
-                Joiner.shared.transition = .crossfade
-                await Joiner.shared.add(inputs)
+                if let project = inputs.first, project.pathExtension == "veexy" {
+                    await Joiner.shared.open(project)
+                } else {
+                    Joiner.shared.transition = .crossfade
+                    await Joiner.shared.add(inputs)
+                }
                 try? await Task.sleep(nanoseconds: 2_500_000_000)
                 Joiner.shared.seek(to: 2.6)
                 try? await Task.sleep(nanoseconds: 1_000_000_000)
@@ -1481,7 +1920,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             await joiner.add(inputs)
             let trim = args[i + 3].split(separator: ",").compactMap { Double($0) }
             if trim.count == 2, let first = joiner.clips.first {
-                joiner.setTrim(id: first.id, start: trim[0], end: trim[1])
+                joiner.edit(id: first.id, start: trim[0], end: trim[1], volume: 1)
             }
             await joiner.join(to: output)
             let line =
@@ -1502,6 +1941,12 @@ struct VeexyApp: App {
             ContentView()
         }
         .commands {
+            CommandGroup(replacing: .undoRedo) {
+                Button("Undo") { Joiner.shared.undo() }
+                    .keyboardShortcut("z")
+                Button("Redo") { Joiner.shared.redo() }
+                    .keyboardShortcut("z", modifiers: [.command, .shift])
+            }
             CommandGroup(replacing: .newItem) {
                 Button("New Project") { Joiner.shared.reset() }
                     .keyboardShortcut("n")

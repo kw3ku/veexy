@@ -8,7 +8,9 @@ Everything runs on your Mac using Apple's built-in video frameworks. There is no
 
 - **Join**: add any number of videos and drag them into order.
 - **Trim**: keep only the part of each clip you want. Original files are never changed.
-- **Transitions**: straight cut, crossfade, fade through black, or slide, lasting 0.5 to 2 seconds. Sound fades with the picture.
+- **Transitions**: straight cut, crossfade, fade through black, or slide, lasting 0.5 to 2 seconds. Use one for the whole video, or choose a different one for any cut. Sound fades with the picture.
+- **Clip volume**: turn any clip down, or mute it.
+- **Undo and redo**: step back through your changes, even after New Project.
 - **Fade in and out**: optionally fade from black at the very start and to black at the very end.
 - **Music**: lay one audio file under the whole video, with a volume control. It repeats if it is shorter than the video and fades out at the end. Clip sound can be kept or turned off.
 - **Live preview**: play the joined result, with trims and transitions, before exporting. Click or drag on the timeline to jump around.
@@ -26,15 +28,15 @@ Click **Add videos…**, or drag video files from Finder onto the clip list.
 
 ### 2. Put them in order and trim
 
-Drag a row up or down to change the order. Click the scissors on a row to keep only part of that clip: set where it starts and where it ends, then click **Done**. Your original file is not changed.
+Drag a row up or down to change the order. Click the scissors on a row to keep only part of that clip: set where it starts and where it ends, then click **Done**. **Play selection** plays just the part you keep, with a timer. The same window sets how loud the clip is. Your original file is not changed.
 
 ![A clip list with a reorder arrow, and a trim bar with start and end handles](docs/images/step-2-order-trim.svg)
 
 ### 3. Choose how it looks and sounds
 
-- **Transition**: what happens between clips. Straight cut, crossfade, fade through black, or slide.
+- **Transition**: what happens between clips. Straight cut, crossfade, fade through black, or slide. To change just one cut, click the label between two clips in the list.
 - **Shape**: wide, tall or square. Clips of a different shape either fit (black bars) or fill (edges cropped).
-- **Music**: click **Add music…** to play one song under the whole video. Untick **Keep clip sound** to hear only the music.
+- **Music**: click **Add music…**, or drop a file on the Music row, to play one song under the whole video. A video such as an MP4 works too: only its sound is used. Untick **Keep clip sound** to hear only the music.
 
 ![Three cards: transition, shape and music](docs/images/step-3-style.svg)
 
@@ -77,7 +79,7 @@ MP3, M4A, WAV and AAC files. You can also pick a video file to use its sound. If
 No. Veexy reopens with your clips, order, trims and settings as you left them. To keep several videos in progress, use **File > Save Project** and **File > Open Project**.
 
 **I opened a project and a clip is missing. Why?**
-A project remembers where each video file is; it does not copy the videos. If you move, rename or delete a file, add it again.
+A project remembers where each video file is; it does not copy the videos. If a file was moved, renamed, or is on a disk that is not connected, Veexy says it is missing but keeps its place in the project. Put the file back and open the project again, or add it from its new location and click **Forget**.
 
 **Why does joining take a while?**
 The app builds a new video file from scratch so that trims, transitions and mixed shapes all come out clean. Longer videos take longer.
@@ -115,10 +117,17 @@ Clips are placed on two alternating tracks of an `AVMutableComposition`, so neig
 
 ## Limitations
 
-- One transition setting applies to every cut; it cannot yet be chosen per cut.
-- No titles, per-clip volume, or speed changes.
+- No titles or speed changes.
 - Moving or renaming a video file after adding it breaks the link from a saved project.
 - Export always re-encodes, so joining takes time on long videos.
+
+## Tests
+
+```sh
+./tests/run.sh
+```
+
+This builds the app, joins small generated videos with it, and checks the length, colours and loudness of the results. It takes about a minute, and windows may open and close while it runs. Your saved session is not touched.
 
 ## Regenerating the icon
 
