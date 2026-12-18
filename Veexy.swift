@@ -1418,6 +1418,11 @@ struct ContentView: View {
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, alignment: .center)
             }
+            Button("Send feedback") { Reach.feedback() }
+                .buttonStyle(.link)
+                .font(.caption)
+                .frame(maxWidth: .infinity, alignment: .center)
+                .help("Tell us what went wrong, or what you would like Veexy to do")
         }
         .padding(16)
         .background(Color.primary.opacity(0.035).ignoresSafeArea())
@@ -1955,6 +1960,39 @@ struct VeexyApp: App {
                 Button("Save Project…") { ProjectPanels.save() }
                     .keyboardShortcut("s")
             }
+            CommandGroup(replacing: .help) {
+                Button("Send Feedback…") { Reach.feedback() }
+                Button("Report a Problem on GitHub") { NSWorkspace.shared.open(Reach.issues) }
+                Divider()
+                Button("Veexy Website") { NSWorkspace.shared.open(Reach.site) }
+            }
         }
     }
+}
+
+/// Where people can find and write to the makers of Veexy.
+enum Reach {
+    static let site = URL(string: "https://veexy.app")!
+    static let issues = URL(string: "https://github.com/kw3ku/veexy/issues/new")!
+    static let address = "hello@veexy.app"
+
+    /// An email that already says which Veexy and which macOS, so nobody has to look them up.
+    static var feedbackLink: URL {
+        let info = Bundle.main.infoDictionary
+        let version = info?["CFBundleShortVersionString"] as? String ?? "?"
+        let system = ProcessInfo.processInfo.operatingSystemVersion
+        var link = URLComponents()
+        link.scheme = "mailto"
+        link.path = address
+        link.queryItems = [
+            URLQueryItem(name: "subject", value: "Veexy feedback"),
+            URLQueryItem(
+                name: "body",
+                value: "\n\n\nVeexy \(version), macOS \(system.majorVersion)."
+                    + "\(system.minorVersion).\(system.patchVersion)"),
+        ]
+        return link.url ?? site
+    }
+
+    static func feedback() { NSWorkspace.shared.open(feedbackLink) }
 }
