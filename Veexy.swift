@@ -834,8 +834,10 @@ final class Joiner: ObservableObject {
             needsMix = true
         }
 
+        // Clips take turns on two sound tracks. Without a mix the saved file keeps both, and
+        // many apps and websites play only the first one, so every other clip goes silent.
         var audioMix: AVMutableAudioMix?
-        if needsMix, !mixInputs.isEmpty {
+        if needsMix || mixInputs.count > 1, !mixInputs.isEmpty {
             let mix = AVMutableAudioMix()
             mix.inputParameters = mixInputs
             audioMix = mix
