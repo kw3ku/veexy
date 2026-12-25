@@ -137,6 +137,10 @@ swift make_icon.swift icon.png
 
 Then convert `icon.png` to `AppIcon.icns` with `sips` and `iconutil`.
 
+## Support Veexy
+
+Veexy is free. If it saved you time, you can [buy us a coffee](https://veexy.app/coffee.html), or choose **Help > Buy Us a Coffee** in the app.
+
 ## Feedback
 
 Tell us what went wrong or what you would like Veexy to do: choose **Help > Send Feedback…** in the app, email hello@veexy.app, or [open an issue](https://github.com/kw3ku/veexy/issues/new).

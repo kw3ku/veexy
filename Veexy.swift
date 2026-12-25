@@ -1420,11 +1420,17 @@ struct ContentView: View {
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, alignment: .center)
             }
-            Button("Send feedback") { Reach.feedback() }
-                .buttonStyle(.link)
-                .font(.caption)
-                .frame(maxWidth: .infinity, alignment: .center)
-                .help("Tell us what went wrong, or what you would like Veexy to do")
+            HStack(spacing: 6) {
+                Button("Send feedback") { Reach.feedback() }
+                    .buttonStyle(.link)
+                    .help("Tell us what went wrong, or what you would like Veexy to do")
+                Text("·").foregroundStyle(.secondary)
+                Button("Buy us a coffee") { NSWorkspace.shared.open(Reach.coffee) }
+                    .buttonStyle(.link)
+                    .help("Veexy is free. If it saved you time, you can chip in")
+            }
+            .font(.caption)
+            .frame(maxWidth: .infinity, alignment: .center)
         }
         .padding(16)
         .background(Color.primary.opacity(0.035).ignoresSafeArea())
@@ -1967,6 +1973,7 @@ struct VeexyApp: App {
                 Button("Report a Problem on GitHub") { NSWorkspace.shared.open(Reach.issues) }
                 Divider()
                 Button("Veexy Website") { NSWorkspace.shared.open(Reach.site) }
+                Button("Buy Us a Coffee") { NSWorkspace.shared.open(Reach.coffee) }
             }
         }
     }
@@ -1975,6 +1982,8 @@ struct VeexyApp: App {
 /// Where people can find and write to the makers of Veexy.
 enum Reach {
     static let site = URL(string: "https://veexy.app")!
+    /// A page on our own site that passes people on to the payment page, so that address can change without a new Veexy.
+    static let coffee = URL(string: "https://veexy.app/coffee.html")!
     static let issues = URL(string: "https://github.com/kw3ku/veexy/issues/new")!
     static let address = "hello@veexy.app"
 
