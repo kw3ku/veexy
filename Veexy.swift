@@ -395,6 +395,16 @@ final class Joiner: ObservableObject {
 
     // MARK: Adding clips
 
+    /// Three short made-up clips, for someone trying Veexy for the first time.
+    func addSamples() async {
+        say("Making three sample clips…")
+        do {
+            await add(try await Samples.files())
+        } catch {
+            say("Could not make the sample clips. Add videos of your own to start.", error: true)
+        }
+    }
+
     func add(_ urls: [URL]) async {
         var failed: [String] = []
         var loaded: [Clip] = []
@@ -1344,6 +1354,8 @@ struct TimelineStrip: View {
 }
 
 struct ContentView: View {
+    /// Asked once, after the first saved video. The answer stays on this Mac unless they choose to write.
+    @AppStorage("askedEasy") private var askedEasy = false
     @ObservedObject var joiner = Joiner.shared
     @State private var trimming: Clip?
 
@@ -1505,11 +1517,20 @@ struct ContentView: View {
             .scrollContentBackground(.hidden)
 
             if joiner.clips.isEmpty {
-                VStack(spacing: 8) {
+                VStack(spacing: 14) {
                     Image(systemName: "film.stack").font(.system(size: 30))
                     Text("Drop videos here").font(.headline)
-                    Text("or click Add videos…").font(.caption)
+                    VStack(alignment: .leading, spacing: 6) {
+                        FirstStep(number: 1, text: "Add two or more videos")
+                        FirstStep(number: 2, text: "Drag them into order")
+                        FirstStep(number: 3, text: "Click Join videos to save one MP4")
+                    }
+                    Button("Try it with sample clips") {
+                        Task { await joiner.addSamples() }
+                    }
+                    .help("Adds three short made-up clips, so you can try Veexy straight away")
                 }
+                .padding(12)
                 .foregroundStyle(.secondary)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .background(
@@ -1698,6 +1719,22 @@ struct ContentView: View {
                 ProgressView(value: joiner.progress)
             }
 
+            if joiner.lastOutput != nil, !joiner.isExporting, !askedEasy {
+                HStack(spacing: 10) {
+                    Text("You saved a video. Was that easy?").font(.callout)
+                    Button("Yes") { askedEasy = true }
+                    Button("Not really") {
+                        askedEasy = true
+                        Reach.feedback(subject: "Veexy was not easy the first time")
+                    }
+                    .help("Opens an email to us, so you can say what got in the way")
+                    Spacer()
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 8)
+                .background(RoundedRectangle(cornerRadius: 10).fill(Color.accentColor.opacity(0.10)))
+            }
+
             HStack {
                 Text(joiner.message)
                     .font(.callout)
@@ -1829,6 +1866,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             } else {
                 await Joiner.shared.restoreLastSession()
             }
+        }
+        // Samples test: `--selftest-samples <result file> <output.mp4>` makes the sample clips and joins them.
+        if let i = args.firstIndex(of: "--selftest-samples"), args.count > i + 2 {
+            Task { @MainActor in
+                let joiner = Joiner.shared
+                joiner.autosaves = false
+                await joiner.addSamples()
+                await joiner.join(to: URL(fileURLWithPath: args[i + 2]))
+                let line =
+                    "\(joiner.isError ? "ERROR" : "OK"): \(joiner.clips.count) clips. \(joiner.message) "
+                    + "[expected \(joiner.totalDuration)s] \(joiner.lastErrorDetail)\n"
+                try? line.write(toFile: args[i + 1], atomically: true, encoding: .utf8)
+                NSApp.terminate(nil)
+            }
+            return
         }
         // Project test: `--selftest-project <project> <result file> <output.mp4>`.
         if let i = args.firstIndex(of: "--selftest-project"), args.count > i + 3 {
@@ -1988,7 +2040,9 @@ enum Reach {
     static let address = "hello@veexy.app"
 
     /// An email that already says which Veexy and which macOS, so nobody has to look them up.
-    static var feedbackLink: URL {
+    static var feedbackLink: URL { feedbackLink(subject: "Veexy feedback") }
+
+    static func feedbackLink(subject: String) -> URL {
         let info = Bundle.main.infoDictionary
         let version = info?["CFBundleShortVersionString"] as? String ?? "?"
         let system = ProcessInfo.processInfo.operatingSystemVersion
@@ -1996,7 +2050,7 @@ enum Reach {
         link.scheme = "mailto"
         link.path = address
         link.queryItems = [
-            URLQueryItem(name: "subject", value: "Veexy feedback"),
+            URLQueryItem(name: "subject", value: subject),
             URLQueryItem(
                 name: "body",
                 value: "\n\n\nVeexy \(version), macOS \(system.majorVersion)."
@@ -2005,5 +2059,143 @@ enum Reach {
         return link.url ?? site
     }
 
-    static func feedback() { NSWorkspace.shared.open(feedbackLink) }
+    static func feedback(subject: String = "Veexy feedback") {
+        NSWorkspace.shared.open(feedbackLink(subject: subject))
+    }
+}
+
+/// One numbered line of the short guide a new person sees before adding anything.
+struct FirstStep: View {
+    let number: Int
+    let text: String
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Text("\(number)")
+                .font(.caption.bold())
+                .frame(width: 18, height: 18)
+                .background(Circle().fill(Color.secondary.opacity(0.18)))
+            Text(text).font(.callout)
+        }
+    }
+}
+
+/// Three short made-up clips, so a new person can try Veexy before finding videos of their own.
+/// They are drawn here, so nothing extra ships with the app, and kept in Application Support.
+enum Samples {
+    struct Look {
+        let name: String
+        let top: [CGFloat]
+        let bottom: [CGFloat]
+    }
+
+    static let looks = [
+        Look(name: "Sample 1", top: [0.99, 0.66, 0.30], bottom: [0.87, 0.31, 0.36]),
+        Look(name: "Sample 2", top: [0.33, 0.67, 0.99], bottom: [0.22, 0.29, 0.70]),
+        Look(name: "Sample 3", top: [0.40, 0.82, 0.58], bottom: [0.09, 0.45, 0.46]),
+    ]
+    static let width = 1280, height = 720, rate = 30, frames = 90
+
+    static var folder: URL {
+        // Tests name their own folder, so they never touch the real one.
+        if let other = ProcessInfo.processInfo.environment["VEEXY_SAMPLES"] {
+            return URL(fileURLWithPath: other, isDirectory: true)
+        }
+        return FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("Veexy/Samples", isDirectory: true)
+    }
+
+    /// The three clips, made the first time they are asked for.
+    static func files() async throws -> [URL] {
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        var made: [URL] = []
+        for look in looks {
+            let url = folder.appendingPathComponent(look.name + ".mp4")
+            if !FileManager.default.fileExists(atPath: url.path) { try await write(look, to: url) }
+            made.append(url)
+        }
+        return made
+    }
+
+    private static func write(_ look: Look, to url: URL) async throws {
+        // Written beside the real name first, so a half-made clip is never picked up later.
+        let part = url.deletingLastPathComponent().appendingPathComponent("making " + url.lastPathComponent)
+        try? FileManager.default.removeItem(at: part)
+        let writer = try AVAssetWriter(outputURL: part, fileType: .mp4)
+        let input = AVAssetWriterInput(
+            mediaType: .video,
+            outputSettings: [
+                AVVideoCodecKey: AVVideoCodecType.h264, AVVideoWidthKey: width, AVVideoHeightKey: height,
+            ])
+        let adaptor = AVAssetWriterInputPixelBufferAdaptor(
+            assetWriterInput: input,
+            sourcePixelBufferAttributes: [
+                kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
+                kCVPixelBufferWidthKey as String: width, kCVPixelBufferHeightKey as String: height,
+            ])
+        writer.add(input)
+        guard writer.startWriting() else { throw writer.error ?? CocoaError(.fileWriteUnknown) }
+        writer.startSession(atSourceTime: .zero)
+        for frame in 0..<frames {
+            var waited = 0
+            while !input.isReadyForMoreMediaData {
+                try await Task.sleep(nanoseconds: 5_000_000)
+                waited += 1
+                if waited > 2000 { throw CocoaError(.fileWriteUnknown) }  // ten seconds with no progress
+            }
+            var buffer: CVPixelBuffer?
+            CVPixelBufferCreate(nil, width, height, kCVPixelFormatType_32BGRA, nil, &buffer)
+            guard let buffer else { throw CocoaError(.fileWriteUnknown) }
+            draw(look, at: Double(frame) / Double(frames - 1), into: buffer)
+            let time = CMTime(value: CMTimeValue(frame), timescale: CMTimeScale(rate))
+            guard adaptor.append(buffer, withPresentationTime: time) else {
+                throw writer.error ?? CocoaError(.fileWriteUnknown)
+            }
+        }
+        input.markAsFinished()
+        writer.endSession(atSourceTime: CMTime(value: CMTimeValue(frames), timescale: CMTimeScale(rate)))
+        await writer.finishWriting()
+        guard writer.status == .completed else { throw writer.error ?? CocoaError(.fileWriteUnknown) }
+        try FileManager.default.moveItem(at: part, to: url)
+    }
+
+    /// A soft two-colour background, a light disc that drifts across, and the clip's name.
+    private static func draw(_ look: Look, at progress: Double, into buffer: CVPixelBuffer) {
+        CVPixelBufferLockBaseAddress(buffer, [])
+        defer { CVPixelBufferUnlockBaseAddress(buffer, []) }
+        let space = CGColorSpaceCreateDeviceRGB()
+        guard
+            let context = CGContext(
+                data: CVPixelBufferGetBaseAddress(buffer), width: width, height: height,
+                bitsPerComponent: 8, bytesPerRow: CVPixelBufferGetBytesPerRow(buffer), space: space,
+                bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue
+                    | CGBitmapInfo.byteOrder32Little.rawValue)
+        else { return }
+        let w = CGFloat(width), h = CGFloat(height)
+        let colors =
+            [
+                CGColor(red: look.top[0], green: look.top[1], blue: look.top[2], alpha: 1),
+                CGColor(red: look.bottom[0], green: look.bottom[1], blue: look.bottom[2], alpha: 1),
+            ] as CFArray
+        if let gradient = CGGradient(colorsSpace: space, colors: colors, locations: [0, 1]) {
+            context.drawLinearGradient(
+                gradient, start: CGPoint(x: 0, y: h), end: CGPoint(x: w, y: 0), options: [])
+        }
+        let x = w * (0.18 + 0.64 * CGFloat(progress))
+        context.setFillColor(CGColor(red: 1, green: 1, blue: 1, alpha: 0.22))
+        context.fillEllipse(in: CGRect(x: x - 130, y: h * 0.5 - 130, width: 260, height: 260))
+        context.setFillColor(CGColor(red: 1, green: 1, blue: 1, alpha: 0.30))
+        context.fillEllipse(in: CGRect(x: x - 70, y: h * 0.5 - 70, width: 140, height: 140))
+
+        let words = NSAttributedString(
+            string: look.name,
+            attributes: [
+                .font: NSFont.systemFont(ofSize: 96, weight: .bold),
+                .foregroundColor: NSColor.white,
+            ])
+        let line = CTLineCreateWithAttributedString(words)
+        let box = CTLineGetBoundsWithOptions(line, .useOpticalBounds)
+        context.textPosition = CGPoint(x: (w - box.width) / 2 - box.minX, y: h * 0.14)
+        CTLineDraw(line, context)
+    }
 }

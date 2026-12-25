@@ -127,6 +127,10 @@ order="$(grep -o '[a-z]*\.mp4' "$T/gone.txt.veexy" | tr '\n' ' ')"
 if [ "$order" = "red.mp4 nowhere.mp4 blue.mp4 " ]; then ok "missing clip keeps its place"; else bad "missing clip keeps its place" "$order"; fi
 
 # Undo all the way back, then redo all the way forward.
+# The sample clips a new person can try: three clips of three seconds, joined into one video.
+VEEXY_SAMPLES="$T/samples" "$APP" --selftest-samples "$T/samples.txt" "$T/samples.mp4" > /dev/null 2>&1
+has "sample clips join" "$T/samples.txt" "^OK: 3 clips"
+near "sample clips length" "$("$M" duration "$T/samples.mp4")" "$(sed -E 's/.*expected ([0-9.]+)s.*/\1/' "$T/samples.txt")" 0.3
 "$APP" --selftest-undo "$T/undo.txt" "$T/red.mp4" "$T/blue.mp4" > /dev/null 2>&1
 want="0 none main|2 crossfade slide|2 crossfade main|2 none main|0 none main|0 none main|2 none main|2 crossfade main|2 crossfade slide|0 none main|0 none main"
 got="$(paste -sd '|' "$T/undo.txt")"
