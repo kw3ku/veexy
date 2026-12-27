@@ -131,6 +131,23 @@ if [ "$order" = "red.mp4 nowhere.mp4 blue.mp4 " ]; then ok "missing clip keeps i
 VEEXY_SAMPLES="$T/samples" "$APP" --selftest-samples "$T/samples.txt" "$T/samples.mp4" > /dev/null 2>&1
 has "sample clips join" "$T/samples.txt" "^OK: 3 clips"
 near "sample clips length" "$("$M" duration "$T/samples.mp4")" "$(sed -E 's/.*expected ([0-9.]+)s.*/\1/' "$T/samples.txt")" 0.3
+# The update check, asked of a stand-in server on this Mac: a newer version, the same version, no answer.
+mkdir -p "$T/up/api"
+ask() { rm -f "$T/update.txt"; touch "$T/update.txt"; VEEXY_UPDATE_URL="$1" "$APP" --selftest-update "$T/update.txt" > /dev/null 2>&1; }
+PORT=$((20000 + RANDOM % 20000))
+(cd "$T/up" && exec python3 -m http.server "$PORT" --bind 127.0.0.1 > "$T/up.log" 2>&1) &
+SERVER=$!
+sleep 1
+echo '{"latest":"99.0"}' > "$T/up/api/version"
+ask "http://127.0.0.1:$PORT/api/version"
+has "update check finds a newer version" "$T/update.txt" "^OK: newer 99.0"
+has "update check sends only version, macOS and first-time marks" "$T/up.log" 'GET /api/version?v=[0-9.]*&os=[0-9.]*&d=1&w=1&m=1&n=1 HTTP'
+echo '{"latest":"0.9"}' > "$T/up/api/version"
+ask "http://127.0.0.1:$PORT/api/version"
+has "update check with nothing newer" "$T/update.txt" "^OK: up to date"
+{ kill $SERVER; wait $SERVER; } 2>/dev/null
+ask "http://127.0.0.1:$PORT/api/version"
+has "update check with no server" "$T/update.txt" "^FAIL: no answer"
 "$APP" --selftest-undo "$T/undo.txt" "$T/red.mp4" "$T/blue.mp4" > /dev/null 2>&1
 want="0 none main|2 crossfade slide|2 crossfade main|2 none main|0 none main|0 none main|2 none main|2 crossfade main|2 crossfade slide|0 none main|0 none main"
 got="$(paste -sd '|' "$T/undo.txt")"

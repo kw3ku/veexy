@@ -58,7 +58,10 @@ Click **Join videos**, choose a name and a place to save, and wait for the progr
 Yes. Veexy is free and open source under the MIT license.
 
 **Are my videos uploaded anywhere?**
-No. Everything happens on your Mac. There is no account, and the app does not use the internet.
+No. Everything happens on your Mac, and there is no account. Veexy works without the internet.
+
+**Does Veexy contact any server?**
+Only to check for updates. When you are online, Veexy asks veexy.app once a day whether a newer version is out. The request carries the Veexy version, the macOS version, and four yes/no marks: whether it is this Mac's first check today, this week, this month, and ever. That lets us count how many Macs use Veexy without giving any Mac an ID. Nothing about your videos is sent, and the server does not store IP addresses. To turn it off, untick **Veexy > Check for Updates Automatically**. The code is in `Veexy.swift` under `Updates`.
 
 **Does it change my original videos?**
 No. Trimming only marks which part to use. The joined video is saved as a new file.

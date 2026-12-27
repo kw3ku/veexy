@@ -1357,6 +1357,7 @@ struct ContentView: View {
     /// Asked once, after the first saved video. The answer stays on this Mac unless they choose to write.
     @AppStorage("askedEasy") private var askedEasy = false
     @ObservedObject var joiner = Joiner.shared
+    @ObservedObject var updates = Updates.shared
     @State private var trimming: Clip?
 
     var body: some View {
@@ -1431,6 +1432,16 @@ struct ContentView: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, alignment: .center)
+            }
+            if let version = updates.newer {
+                HStack(spacing: 6) {
+                    Text("Veexy \(version) is out.")
+                    Button("Get it") { NSWorkspace.shared.open(Reach.download) }
+                        .buttonStyle(.link)
+                        .help("Opens veexy.app and downloads the new version. It is free")
+                }
+                .font(.caption)
+                .frame(maxWidth: .infinity, alignment: .center)
             }
             HStack(spacing: 6) {
                 Button("Send feedback") { Reach.feedback() }
@@ -1855,6 +1866,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationWillTerminate(_ notification: Notification) { Joiner.shared.autosave() }
 
+    /// A Veexy left open for days still asks about updates once a day, when someone comes back to it.
+    func applicationDidBecomeActive(_ notification: Notification) {
+        let testing = CommandLine.arguments.contains { $0.hasPrefix("--selftest") || $0 == "--snapshot" }
+        if !testing { Updates.shared.checkIfDue() }
+    }
+
     // Self-test: `--selftest <transition> <seconds> <trim start,end of clip 1 or -> <result file>
     // <output.mp4> <input>...` joins without the window and quits.
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -1865,7 +1882,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 Joiner.shared.autosaves = false  // tests must not touch the user's session
             } else {
                 await Joiner.shared.restoreLastSession()
+                Updates.shared.checkIfDue()
             }
+        }
+        // Update test: `--selftest-update <result file>` asks the address in VEEXY_UPDATE_URL once.
+        if let i = args.firstIndex(of: "--selftest-update"), args.count > i + 1 {
+            let result = args[i + 1]
+            Task { @MainActor in
+                let line: String
+                switch await Updates.shared.check(remember: false) {
+                case .newer(let version): line = "OK: newer \(version)"
+                case .upToDate: line = "OK: up to date"
+                case .unreachable: line = "FAIL: no answer"
+                }
+                try? (line + "\n").write(toFile: result, atomically: true, encoding: .utf8)
+                NSApp.terminate(nil)
+            }
+            return
         }
         // Samples test: `--selftest-samples <result file> <output.mp4>` makes the sample clips and joins them.
         if let i = args.firstIndex(of: "--selftest-samples"), args.count > i + 2 {
@@ -2006,6 +2039,7 @@ struct VeexyApp: App {
             ContentView()
         }
         .commands {
+            CommandGroup(after: .appInfo) { UpdateCommands() }
             CommandGroup(replacing: .undoRedo) {
                 Button("Undo") { Joiner.shared.undo() }
                     .keyboardShortcut("z")
@@ -2031,11 +2065,143 @@ struct VeexyApp: App {
     }
 }
 
+/// Once a day Veexy asks veexy.app whether there is a newer version, and says so if there is.
+///
+/// The question carries the Veexy version, the macOS version and four yes/no marks: whether this is
+/// the first question today, this week, this month, and ever. Those marks let us count how many Macs
+/// use Veexy without giving any Mac a name or number. Nothing about the videos is sent, and the
+/// "Check for Updates Automatically" item in the Veexy menu turns the question off.
+@MainActor
+final class Updates: ObservableObject {
+    static let shared = Updates()
+    static let switchKey = "checkForUpdates"
+    private static let lastKey = "lastUpdateCheck"
+
+    /// The newer version, once one has been found.
+    @Published var newer: String?
+
+    enum Answer: Equatable { case upToDate, newer(String), unreachable }
+
+    static var isOn: Bool { UserDefaults.standard.object(forKey: switchKey) as? Bool ?? true }
+
+    static var current: String {
+        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0"
+    }
+
+    private static var address: URL {
+        if let other = ProcessInfo.processInfo.environment["VEEXY_UPDATE_URL"], let url = URL(string: other) {
+            return url  // tests ask a stand-in on this Mac
+        }
+        return URL(string: "https://veexy.app/api/version")!
+    }
+
+    /// Days, weeks and months are counted in UTC so every Mac agrees with the server on where they start.
+    private static var calendar: Calendar {
+        var calendar = Calendar(identifier: .iso8601)
+        calendar.timeZone = TimeZone(identifier: "UTC")!
+        return calendar
+    }
+
+    /// True when `a` is a later version than `b`: 1.10 is later than 1.9.
+    static func isLater(_ a: String, than b: String) -> Bool {
+        let left = a.split(separator: ".").map { Int($0) ?? 0 }
+        let right = b.split(separator: ".").map { Int($0) ?? 0 }
+        for i in 0..<max(left.count, right.count) {
+            let l = i < left.count ? left[i] : 0
+            let r = i < right.count ? right[i] : 0
+            if l != r { return l > r }
+        }
+        return false
+    }
+
+    /// The address to ask, with the marks worked out from when this Mac last asked.
+    static func question(last: Date?, now: Date = Date()) -> URL {
+        let system = ProcessInfo.processInfo.operatingSystemVersion
+        func first(_ unit: Calendar.Component) -> String {
+            guard let last else { return "1" }
+            return calendar.isDate(last, equalTo: now, toGranularity: unit) ? "0" : "1"
+        }
+        var parts = URLComponents(url: address, resolvingAgainstBaseURL: false)!
+        parts.queryItems = [
+            URLQueryItem(name: "v", value: current),
+            URLQueryItem(name: "os", value: "\(system.majorVersion).\(system.minorVersion)"),
+            URLQueryItem(name: "d", value: first(.day)),
+            URLQueryItem(name: "w", value: first(.weekOfYear)),
+            URLQueryItem(name: "m", value: first(.month)),
+            URLQueryItem(name: "n", value: last == nil ? "1" : "0"),
+        ]
+        return parts.url!
+    }
+
+    /// Asks when the switch is on and nobody has asked yet today.
+    func checkIfDue() {
+        guard Self.isOn else { return }
+        let last = UserDefaults.standard.object(forKey: Self.lastKey) as? Date
+        if let last, Self.calendar.isDate(last, inSameDayAs: Date()) { return }
+        Task { await check() }
+    }
+
+    @discardableResult
+    func check(remember: Bool = true) async -> Answer {
+        // A test asks as a Mac that has never asked, and leaves this Mac's own date alone.
+        let last = remember ? UserDefaults.standard.object(forKey: Self.lastKey) as? Date : nil
+        var request = URLRequest(url: Self.question(last: last))
+        request.timeoutInterval = 15
+        request.cachePolicy = .reloadIgnoringLocalCacheData
+        guard let (data, response) = try? await URLSession.shared.data(for: request),
+            (response as? HTTPURLResponse)?.statusCode == 200,
+            let reply = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+        else { return .unreachable }
+        if remember { UserDefaults.standard.set(Date(), forKey: Self.lastKey) }
+        guard let latest = reply["latest"] as? String, Self.isLater(latest, than: Self.current) else {
+            newer = nil
+            return .upToDate
+        }
+        newer = latest
+        return .newer(latest)
+    }
+
+    /// The menu's "Check for Updates…": asks now and says what came back.
+    func checkAndTell() {
+        Task {
+            let alert = NSAlert()
+            switch await check() {
+            case .newer(let version):
+                alert.messageText = "Veexy \(version) is available"
+                alert.informativeText = "You have \(Self.current). The new one is free too."
+                alert.addButton(withTitle: "Download")
+                alert.addButton(withTitle: "Later")
+                if alert.runModal() == .alertFirstButtonReturn { NSWorkspace.shared.open(Reach.download) }
+            case .upToDate:
+                alert.messageText = "You have the newest Veexy"
+                alert.informativeText = "Veexy \(Self.current) is the latest version."
+                alert.runModal()
+            case .unreachable:
+                alert.messageText = "Could not check for updates"
+                alert.informativeText = "Veexy could not reach veexy.app. Check your internet connection and try again."
+                alert.runModal()
+            }
+        }
+    }
+}
+
+/// The two update items in the Veexy menu.
+struct UpdateCommands: View {
+    @AppStorage(Updates.switchKey) private var automatic = true
+
+    var body: some View {
+        Button("Check for Updates…") { Updates.shared.checkAndTell() }
+        Toggle("Check for Updates Automatically", isOn: $automatic)
+    }
+}
+
 /// Where people can find and write to the makers of Veexy.
 enum Reach {
     static let site = URL(string: "https://veexy.app")!
     /// A page on our own site that passes people on to the payment page, so that address can change without a new Veexy.
     static let coffee = URL(string: "https://veexy.app/coffee.html")!
+    /// Passes people on to the newest download, so the file's address can change without a new Veexy.
+    static let download = URL(string: "https://veexy.app/download?src=app")!
     static let issues = URL(string: "https://github.com/kw3ku/veexy/issues/new")!
     static let address = "hello@veexy.app"
 
