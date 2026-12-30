@@ -1383,7 +1383,8 @@ struct ContentView: View {
             Divider()
             stage
         }
-        .frame(minWidth: 1040, minHeight: 730)
+        // Small enough for a 13-inch laptop screen with the Dock showing. The preview takes whatever is left.
+        .frame(minWidth: 960, minHeight: 560)
         .sheet(item: $trimming) { clip in
             TrimSheet(clip: clip) { start, end, volume in
                 joiner.edit(id: clip.id, start: start, end: end, volume: volume)
@@ -1916,7 +1917,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// A Veexy left open for days still asks about updates once a day, when someone comes back to it.
     func applicationDidBecomeActive(_ notification: Notification) {
         let testing = CommandLine.arguments.contains { $0.hasPrefix("--selftest") || $0 == "--snapshot" }
-        if !testing { Updates.shared.checkIfDue() }
+        if !testing {
+            Updates.shared.checkIfDue()
+            Self.fitWindows()
+        }
+    }
+
+    /// Pulls a window that is bigger than the screen, or partly off it, back inside. A size remembered
+    /// from a larger screen would otherwise leave the Join button below the bottom edge.
+    @MainActor
+    static func fitWindows() {
+        for window in NSApp.windows where window.isVisible && window.styleMask.contains(.resizable) {
+            guard let room = (window.screen ?? NSScreen.main)?.visibleFrame else { continue }
+            let frame = fitted(window.frame, in: room)
+            if frame != window.frame { window.setFrame(frame, display: true, animate: false) }
+        }
+    }
+
+    static func fitted(_ frame: CGRect, in room: CGRect) -> CGRect {
+        var fit = frame
+        fit.size.width = min(frame.width, room.width)
+        fit.size.height = min(frame.height, room.height)
+        fit.origin.x = min(max(frame.minX, room.minX), room.maxX - fit.width)
+        fit.origin.y = min(max(frame.minY, room.minY), room.maxY - fit.height)
+        return fit
     }
 
     // Self-test: `--selftest <transition> <seconds> <trim start,end of clip 1 or -> <result file>
@@ -1930,6 +1954,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             } else {
                 await Joiner.shared.restoreLastSession()
                 Updates.shared.checkIfDue()
+                try? await Task.sleep(nanoseconds: 300_000_000)
+                Self.fitWindows()
             }
         }
         // Update test: `--selftest-update <result file>` asks the address in VEEXY_UPDATE_URL once.
@@ -2030,6 +2056,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 } else {
                     Joiner.shared.transition = .crossfade
                     await Joiner.shared.add(inputs)
+                }
+                // VEEXY_WINDOW=960x560 asks for a window whose inside is that size, to check small screens.
+                if let asked = ProcessInfo.processInfo.environment["VEEXY_WINDOW"]?.split(separator: "x"),
+                    asked.count == 2, let w = Double(asked[0]), let h = Double(asked[1])
+                {
+                    NSApp.windows.forEach { $0.setContentSize(NSSize(width: w, height: h)) }
                 }
                 try? await Task.sleep(nanoseconds: 2_500_000_000)
                 Joiner.shared.seek(to: 2.6)
