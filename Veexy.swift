@@ -2079,6 +2079,7 @@ final class Updates: ObservableObject {
 
     /// The newer version, once one has been found.
     @Published var newer: String?
+    private var asking = false
 
     enum Answer: Equatable { case upToDate, newer(String), unreachable }
 
@@ -2138,7 +2139,14 @@ final class Updates: ObservableObject {
         guard Self.isOn else { return }
         let last = UserDefaults.standard.object(forKey: Self.lastKey) as? Date
         if let last, Self.calendar.isDate(last, inSameDayAs: Date()) { return }
-        Task { await check() }
+        // Opening Veexy asks from two places at once (launch, and the window coming forward).
+        // Only the first may go out, or one Mac would be counted twice.
+        guard !asking else { return }
+        asking = true
+        Task {
+            await check()
+            asking = false
+        }
     }
 
     @discardableResult
