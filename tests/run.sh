@@ -131,6 +131,10 @@ if [ "$order" = "red.mp4 nowhere.mp4 blue.mp4 " ]; then ok "missing clip keeps i
 VEEXY_SAMPLES="$T/samples" "$APP" --selftest-samples "$T/samples.txt" "$T/samples.mp4" > /dev/null 2>&1
 has "sample clips join" "$T/samples.txt" "^OK: 3 clips"
 near "sample clips length" "$("$M" duration "$T/samples.mp4")" "$(sed -E 's/.*expected ([0-9.]+)s.*/\1/' "$T/samples.txt")" 0.3
+# The chosen "Made with Veexy" ending adds a card of 1.5 seconds that the last clip fades into over 0.4.
+VEEXY_SAMPLES="$T/samples" VEEXY_MADE_WITH=1 "$APP" --selftest-samples "$T/signed.txt" "$T/signed.mp4" > /dev/null 2>&1
+has "ending card: joins" "$T/signed.txt" "^OK: 3 clips"
+near "ending card: adds its length" "$("$M" duration "$T/signed.mp4")" "$(awk -v a="$("$M" duration "$T/samples.mp4")" 'BEGIN { print a + 1.1 }')" 0.3
 # The update check, asked of a stand-in server on this Mac: a newer version, the same version, no answer.
 mkdir -p "$T/up/api"
 ask() { rm -f "$T/update.txt"; touch "$T/update.txt"; VEEXY_UPDATE_URL="$1" "$APP" --selftest-update "$T/update.txt" > /dev/null 2>&1; }

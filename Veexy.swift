@@ -510,8 +510,19 @@ final class Joiner: ObservableObject {
 
         do {
             let renderSize = outputSize.size(first: clips[0].size)
+            // The "Made with Veexy" card, when the person chose it: the last clip fades into it.
+            var pieces = segments
+            let signed = Signature.isOn
+            if signed, let last = pieces.popLast() {
+                let card = try await Signature.clip(size: renderSize)
+                pieces.append(
+                    Segment(
+                        url: last.url, start: last.start, end: last.end, volume: last.volume,
+                        cut: Cut(transition: .crossfade, length: Signature.fade)))
+                pieces.append(Segment(url: card, start: 0, end: Signature.seconds, volume: 0, cut: Cut()))
+            }
             let (composition, videoComposition, audioMix) = try await Self.build(
-                segments: segments, renderSize: renderSize, look: look)
+                segments: pieces, renderSize: renderSize, look: look)
             guard
                 let session = AVAssetExportSession(
                     asset: composition, presetName: AVAssetExportPresetHighestQuality)
@@ -552,7 +563,8 @@ final class Joiner: ObservableObject {
                 lastOutput = output
                 say(
                     "Saved \(output.lastPathComponent) "
-                        + "(\(Self.format(totalDuration)), \(clips.count) videos).")
+                        + "(\(Self.format(totalDuration + (signed ? Signature.seconds - Signature.fade : 0))), "
+                        + "\(clips.count) videos).")
             case .cancelled:
                 say("Cancelled.")
             default:
@@ -1356,6 +1368,10 @@ struct TimelineStrip: View {
 struct ContentView: View {
     /// Asked once, after the first saved video. The answer stays on this Mac unless they choose to write.
     @AppStorage("askedEasy") private var askedEasy = false
+    /// The "Made with Veexy" ending: asked once after a saved video, and theirs to change in the options.
+    @AppStorage(Signature.switchKey) private var madeWith = false
+    @AppStorage(Signature.askedKey) private var askedMadeWith = false
+    @State private var copiedCaption = false
     @ObservedObject var joiner = Joiner.shared
     @ObservedObject var updates = Updates.shared
     @State private var trimming: Clip?
@@ -1719,6 +1735,13 @@ struct ContentView: View {
                     Task { await joiner.setMusic(url) }
                     return true
                 }
+                HStack(spacing: 10) {
+                    Text("Ending").font(.callout.weight(.medium)).foregroundStyle(.secondary)
+                        .frame(width: 72, alignment: .leading)
+                    Toggle("End with a short “Made with Veexy” card", isOn: $madeWith)
+                        .help("Adds a one-second card after your last clip, in the saved video only. Off unless you tick it")
+                    Spacer()
+                }
             }
             .padding(.horizontal, 14)
             .padding(.vertical, 12)
@@ -1746,6 +1769,24 @@ struct ContentView: View {
                 .background(RoundedRectangle(cornerRadius: 10).fill(Color.accentColor.opacity(0.10)))
             }
 
+            if joiner.lastOutput != nil, !joiner.isExporting, askedEasy, !askedMadeWith, !madeWith {
+                HStack(spacing: 10) {
+                    Text("Add a short “Made with Veexy” ending to your videos? It is how other people find us.")
+                        .font(.callout)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Button("Add it") {
+                        madeWith = true
+                        askedMadeWith = true
+                    }
+                    .help("Your next saved videos end with a one-second card. Untick Ending to stop")
+                    Button("No thanks") { askedMadeWith = true }
+                    Spacer()
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 8)
+                .background(RoundedRectangle(cornerRadius: 10).fill(Color.accentColor.opacity(0.10)))
+            }
+
             HStack {
                 Text(joiner.message)
                     .font(.callout)
@@ -1756,6 +1797,12 @@ struct ContentView: View {
                     Button("Cancel") { joiner.cancel() }
                 } else {
                     if let output = joiner.lastOutput {
+                        Button(copiedCaption ? "Copied" : "Copy caption") {
+                            NSPasteboard.general.clearContents()
+                            NSPasteboard.general.setString(Signature.caption, forType: .string)
+                            copiedCaption = true
+                        }
+                        .help("Copies “\(Signature.caption)” to paste into your post")
                         Button("Show in Finder") {
                             NSWorkspace.shared.activateFileViewerSelecting([output])
                         }
@@ -2285,13 +2332,19 @@ enum Samples {
         var made: [URL] = []
         for look in looks {
             let url = folder.appendingPathComponent(look.name + ".mp4")
-            if !FileManager.default.fileExists(atPath: url.path) { try await write(look, to: url) }
+            if !FileManager.default.fileExists(atPath: url.path) {
+                try await write(to: url) { draw(look, at: $0, into: $1) }
+            }
             made.append(url)
         }
         return made
     }
 
-    private static func write(_ look: Look, to url: URL) async throws {
+    /// Writes a short silent film, asking `draw` for each frame. Also used for the "Made with Veexy" ending.
+    static func write(
+        to url: URL, width: Int = Samples.width, height: Int = Samples.height, frames: Int = Samples.frames,
+        draw: (Double, CVPixelBuffer) -> Void
+    ) async throws {
         // Written beside the real name first, so a half-made clip is never picked up later.
         let part = url.deletingLastPathComponent().appendingPathComponent("making " + url.lastPathComponent)
         try? FileManager.default.removeItem(at: part)
@@ -2320,7 +2373,7 @@ enum Samples {
             var buffer: CVPixelBuffer?
             CVPixelBufferCreate(nil, width, height, kCVPixelFormatType_32BGRA, nil, &buffer)
             guard let buffer else { throw CocoaError(.fileWriteUnknown) }
-            draw(look, at: Double(frame) / Double(frames - 1), into: buffer)
+            draw(Double(frame) / Double(max(frames - 1, 1)), buffer)
             let time = CMTime(value: CMTimeValue(frame), timescale: CMTimeScale(rate))
             guard adaptor.append(buffer, withPresentationTime: time) else {
                 throw writer.error ?? CocoaError(.fileWriteUnknown)
@@ -2371,5 +2424,81 @@ enum Samples {
         let box = CTLineGetBoundsWithOptions(line, .useOpticalBounds)
         context.textPosition = CGPoint(x: (w - box.width) / 2 - box.minX, y: h * 0.14)
         CTLineDraw(line, context)
+    }
+}
+
+/// The short "Made with Veexy" card a person can choose to end their videos with.
+/// It is off unless they say yes, and it is added only to the saved file.
+enum Signature {
+    static let switchKey = "madeWithVeexy"
+    static let askedKey = "askedMadeWithVeexy"
+    static let seconds = 1.5
+    static let fade = 0.4
+    static let caption = "Made with @VeexyApp, free for Mac: veexy.app"
+
+    static var isOn: Bool {
+        // Tests say what they want, and never read this Mac's own choice.
+        if let forced = ProcessInfo.processInfo.environment["VEEXY_MADE_WITH"] { return forced == "1" }
+        if CommandLine.arguments.contains(where: { $0.hasPrefix("--selftest") }) { return false }
+        return UserDefaults.standard.bool(forKey: switchKey)
+    }
+
+    static var folder: URL {
+        Samples.folder.deletingLastPathComponent().appendingPathComponent("Ending", isDirectory: true)
+    }
+
+    /// The card as a film in the video's own shape, made the first time that shape is asked for.
+    static func clip(size: CGSize) async throws -> URL {
+        let width = max(2, Int(size.width / 2) * 2), height = max(2, Int(size.height / 2) * 2)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let url = folder.appendingPathComponent("Made with Veexy \(width)x\(height).mp4")
+        if !FileManager.default.fileExists(atPath: url.path) {
+            let icon = await MainActor.run {
+                NSApp.applicationIconImage.cgImage(forProposedRect: nil, context: nil, hints: nil)
+            }
+            try await Samples.write(
+                to: url, width: width, height: height, frames: Int(seconds * Double(Samples.rate))
+            ) { _, buffer in draw(icon: icon, width: width, height: height, into: buffer) }
+        }
+        return url
+    }
+
+    private static func draw(icon: CGImage?, width: Int, height: Int, into buffer: CVPixelBuffer) {
+        CVPixelBufferLockBaseAddress(buffer, [])
+        defer { CVPixelBufferUnlockBaseAddress(buffer, []) }
+        guard
+            let context = CGContext(
+                data: CVPixelBufferGetBaseAddress(buffer), width: width, height: height,
+                bitsPerComponent: 8, bytesPerRow: CVPixelBufferGetBytesPerRow(buffer),
+                space: CGColorSpaceCreateDeviceRGB(),
+                bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue
+                    | CGBitmapInfo.byteOrder32Little.rawValue)
+        else { return }
+        let w = CGFloat(width), h = CGFloat(height), unit = min(w, h)
+        context.setFillColor(CGColor(red: 0.965, green: 0.941, blue: 0.902, alpha: 1))
+        context.fill(CGRect(x: 0, y: 0, width: w, height: h))
+
+        let side = unit * 0.24
+        if let icon {
+            context.interpolationQuality = .high
+            context.draw(icon, in: CGRect(x: (w - side) / 2, y: h * 0.5 + unit * 0.03, width: side, height: side))
+        }
+        func line(_ text: String, size: CGFloat, weight: NSFont.Weight, serif: Bool, grey: CGFloat, y: CGFloat) {
+            var font = NSFont.systemFont(ofSize: size, weight: weight)
+            if serif, let design = font.fontDescriptor.withDesign(.serif),
+                let other = NSFont(descriptor: design, size: size)
+            {
+                font = other
+            }
+            let words = NSAttributedString(
+                string: text,
+                attributes: [.font: font, .foregroundColor: NSColor(white: grey, alpha: 1)])
+            let made = CTLineCreateWithAttributedString(words)
+            let box = CTLineGetBoundsWithOptions(made, .useOpticalBounds)
+            context.textPosition = CGPoint(x: (w - box.width) / 2 - box.minX, y: y)
+            CTLineDraw(made, context)
+        }
+        line("Made with Veexy", size: unit * 0.085, weight: .bold, serif: true, grey: 0.12, y: h * 0.5 - unit * 0.10)
+        line("Free for Mac · veexy.app", size: unit * 0.042, weight: .medium, serif: false, grey: 0.40, y: h * 0.5 - unit * 0.19)
     }
 }
