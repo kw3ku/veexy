@@ -149,6 +149,11 @@ has "update check sends only version, macOS and first-time marks" "$T/up.log" 'G
 echo '{"latest":"0.9"}' > "$T/up/api/version"
 ask "http://127.0.0.1:$PORT/api/version"
 has "update check with nothing newer" "$T/update.txt" "^OK: up to date"
+# An anonymous count: saving a video sends the action's name and the version, and nothing else.
+: > "$T/up.log"
+VEEXY_SAMPLES="$T/samples" VEEXY_COUNT_URL="http://127.0.0.1:$PORT/api/version" "$APP" --selftest-samples "$T/count.txt" "$T/count.mp4" > /dev/null 2>&1
+has "a saved video is counted" "$T/up.log" 'GET /api/version?e=save&v=[0-9.]* HTTP'
+if [ "$(grep -c 'GET ' "$T/up.log")" = 1 ]; then ok "the count is one request"; else bad "the count is one request" "$(cat "$T/up.log")"; fi
 { kill $SERVER; wait $SERVER; } 2>/dev/null
 ask "http://127.0.0.1:$PORT/api/version"
 has "update check with no server" "$T/update.txt" "^FAIL: no answer"

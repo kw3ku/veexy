@@ -560,6 +560,7 @@ final class Joiner: ObservableObject {
                     try files.moveItem(at: partial, to: output)
                 }
                 progress = 1
+                Counts.saved()
                 lastOutput = output
                 say(
                     "Saved \(output.lastPathComponent) "
@@ -1465,7 +1466,10 @@ struct ContentView: View {
                     .buttonStyle(.link)
                     .help("Tell us what went wrong, or what you would like Veexy to do")
                 Text("·").foregroundStyle(.secondary)
-                Button("Buy us a coffee") { NSWorkspace.shared.open(Reach.coffee) }
+                Button("Buy us a coffee") {
+                    Counts.send(.coffee)
+                    NSWorkspace.shared.open(Reach.coffee)
+                }
                     .buttonStyle(.link)
                     .help("Veexy is free. If it saved you time, you can chip in")
             }
@@ -1554,6 +1558,7 @@ struct ContentView: View {
                         FirstStep(number: 3, text: "Click Join videos to save one MP4")
                     }
                     Button("Try it with sample clips") {
+                        Counts.send(.samples)
                         Task { await joiner.addSamples() }
                     }
                     .help("Adds three short made-up clips, so you can try Veexy straight away")
@@ -1757,9 +1762,13 @@ struct ContentView: View {
             if joiner.lastOutput != nil, !joiner.isExporting, !askedEasy {
                 HStack(spacing: 10) {
                     Text("You saved a video. Was that easy?").font(.callout)
-                    Button("Yes") { askedEasy = true }
+                    Button("Yes") {
+                        askedEasy = true
+                        Counts.send(.easyYes)
+                    }
                     Button("Not really") {
                         askedEasy = true
+                        Counts.send(.easyNo)
                         Reach.feedback(subject: "Veexy was not easy the first time")
                     }
                     .help("Opens an email to us, so you can say what got in the way")
@@ -1778,9 +1787,13 @@ struct ContentView: View {
                     Button("Add it") {
                         madeWith = true
                         askedMadeWith = true
+                        Counts.send(.endingYes)
                     }
                     .help("Your next saved videos end with a one-second card. Untick Ending to stop")
-                    Button("No thanks") { askedMadeWith = true }
+                    Button("No thanks") {
+                        askedMadeWith = true
+                        Counts.send(.endingNo)
+                    }
                     Spacer()
                 }
                 .padding(.horizontal, 14)
@@ -1980,6 +1993,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 joiner.autosaves = false
                 await joiner.addSamples()
                 await joiner.join(to: URL(fileURLWithPath: args[i + 2]))
+                await Counts.flush()
                 let line =
                     "\(joiner.isError ? "ERROR" : "OK"): \(joiner.clips.count) clips. \(joiner.message) "
                     + "[expected \(joiner.totalDuration)s] \(joiner.lastErrorDetail)\n"
@@ -2138,7 +2152,10 @@ struct VeexyApp: App {
                 Button("Report a Problem on GitHub") { NSWorkspace.shared.open(Reach.issues) }
                 Divider()
                 Button("Veexy Website") { NSWorkspace.shared.open(Reach.site) }
-                Button("Buy Us a Coffee") { NSWorkspace.shared.open(Reach.coffee) }
+                Button("Buy Us a Coffee") {
+                    Counts.send(.coffee)
+                    NSWorkspace.shared.open(Reach.coffee)
+                }
             }
         }
     }
@@ -2272,13 +2289,68 @@ final class Updates: ObservableObject {
     }
 }
 
+/// Anonymous counts: when someone does one of a few named things (saves a video, answers "Was that
+/// easy?", chooses the ending, clicks the coffee link), Veexy tells veexy.app the name of the thing and
+/// the Veexy version. No ID, nothing about the video, and the same menu switch as the update check
+/// turns it off. The list of names is short and fixed; see `Counts.Event`.
+@MainActor
+enum Counts {
+    enum Event: String {
+        case save, firstSave = "first_save", easyYes = "easy_yes", easyNo = "easy_no"
+        case endingYes = "ending_yes", endingNo = "ending_no", coffee, samples
+    }
+
+    private static var pending: [Task<Void, Never>] = []
+    private static let firstSaveKey = "countedFirstSave"
+
+    private static var testing: Bool {
+        CommandLine.arguments.contains { $0.hasPrefix("--selftest") || $0 == "--snapshot" }
+    }
+
+    /// Where counts go. Tests name a stand-in on this Mac; without one a test sends nothing.
+    private static var address: URL? {
+        if let other = ProcessInfo.processInfo.environment["VEEXY_COUNT_URL"] { return URL(string: other) }
+        return testing ? nil : URL(string: "https://veexy.app/api/version")
+    }
+
+    static func send(_ event: Event) {
+        guard Updates.isOn || testing, let address,
+            var parts = URLComponents(url: address, resolvingAgainstBaseURL: false)
+        else { return }
+        parts.queryItems = [
+            URLQueryItem(name: "e", value: event.rawValue),
+            URLQueryItem(name: "v", value: Updates.current),
+        ]
+        guard let url = parts.url else { return }
+        var request = URLRequest(url: url)
+        request.timeoutInterval = 10
+        request.cachePolicy = .reloadIgnoringLocalCacheData
+        pending.append(Task { _ = try? await URLSession.shared.data(for: request) })
+    }
+
+    /// A saved video, and the very first one on this Mac.
+    static func saved() {
+        send(.save)
+        guard !testing, !UserDefaults.standard.bool(forKey: firstSaveKey) else { return }
+        UserDefaults.standard.set(true, forKey: firstSaveKey)
+        send(.firstSave)
+    }
+
+    /// Waits for counts on their way, so a test can quit straight after.
+    static func flush() async {
+        let waiting = pending
+        pending = []
+        for task in waiting { await task.value }
+    }
+}
+
 /// The two update items in the Veexy menu.
 struct UpdateCommands: View {
     @AppStorage(Updates.switchKey) private var automatic = true
 
     var body: some View {
         Button("Check for Updates…") { Updates.shared.checkAndTell() }
-        Toggle("Check for Updates Automatically", isOn: $automatic)
+        Toggle("Check for Updates and Send Anonymous Counts", isOn: $automatic)
     }
 }
 

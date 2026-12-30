@@ -64,7 +64,12 @@ No. Everything happens on your Mac, and there is no account. Veexy works without
 No. After your first saved video, Veexy asks once whether you would like your videos to end with a one-second "Made with Veexy" card. It is off unless you say yes, and you can change it any time with **Ending** in the options. Nothing is ever placed over your video.
 
 **Does Veexy contact any server?**
-Only to check for updates. When you are online, Veexy asks veexy.app once a day whether a newer version is out. The request carries the Veexy version, the macOS version, and four yes/no marks: whether it is this Mac's first check today, this week, this month, and ever. That lets us count how many Macs use Veexy without giving any Mac an ID. Nothing about your videos is sent, and the server does not store IP addresses. To turn it off, untick **Veexy > Check for Updates Automatically**. The code is in `Veexy.swift` under `Updates`.
+Yes, veexy.app, for two small things. Neither has anything to do with your videos, and neither carries an ID.
+
+- **Update check.** When you are online, Veexy asks once a day whether a newer version is out. The request carries the Veexy version, the macOS version, and four yes/no marks: whether it is this Mac's first check today, this week, this month, and ever. That lets us count how many Macs use Veexy.
+- **Anonymous counts.** When you save a video, answer "Was that easy?", answer the "Made with Veexy" question, try the sample clips, or click "Buy us a coffee", Veexy sends the name of that action and the Veexy version. That tells us whether Veexy is working for people.
+
+The server does not store IP addresses. To turn both off, untick **Veexy > Check for Updates and Send Anonymous Counts**. The code is in `Veexy.swift` under `Updates` and `Counts`.
 
 **Does it change my original videos?**
 No. Trimming only marks which part to use. The joined video is saved as a new file.
