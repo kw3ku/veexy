@@ -60,6 +60,9 @@ Yes. Veexy is free and open source under the MIT license.
 **Are my videos uploaded anywhere?**
 No. Everything happens on your Mac, and there is no account. Veexy works without the internet.
 
+**Does Veexy add a watermark?**
+No. After your first saved video, Veexy asks once whether you would like your videos to end with a one-second "Made with Veexy" card. It is off unless you say yes, and you can change it any time with **Ending** in the options. Nothing is ever placed over your video.
+
 **Does Veexy contact any server?**
 Only to check for updates. When you are online, Veexy asks veexy.app once a day whether a newer version is out. The request carries the Veexy version, the macOS version, and four yes/no marks: whether it is this Mac's first check today, this week, this month, and ever. That lets us count how many Macs use Veexy without giving any Mac an ID. Nothing about your videos is sent, and the server does not store IP addresses. To turn it off, untick **Veexy > Check for Updates Automatically**. The code is in `Veexy.swift` under `Updates`.
 
