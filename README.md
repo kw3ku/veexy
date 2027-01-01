@@ -4,6 +4,8 @@ A small Mac app that trims video clips and joins them into one longer video, wit
 
 Everything runs on your Mac using Apple's built-in video frameworks. There is nothing to install besides the app, no account, and no upload.
 
+![The Veexy window: six clips in a list on the left, the joined video playing on the right, and the transition, shape and music settings below](docs/images/veexy-window.png)
+
 ## What it does
 
 - **Join**: add any number of videos and drag them into order.
@@ -24,13 +26,9 @@ Everything runs on your Mac using Apple's built-in video frameworks. There is no
 
 Click **Add videos…**, or drag video files from Finder onto the clip list.
 
-![Three video files being dropped onto the clip list](docs/images/step-1-add.svg)
-
 ### 2. Put them in order and trim
 
 Drag a row up or down to change the order. Click the scissors on a row to keep only part of that clip: set where it starts and where it ends, then click **Done**. **Play selection** plays just the part you keep, with a timer. The same window sets how loud the clip is. Your original file is not changed.
-
-![A clip list with a reorder arrow, and a trim bar with start and end handles](docs/images/step-2-order-trim.svg)
 
 ### 3. Choose how it looks and sounds
 
@@ -38,19 +36,13 @@ Drag a row up or down to change the order. Click the scissors on a row to keep o
 - **Shape**: wide, tall or square. Clips of a different shape either fit (black bars) or fill (edges cropped).
 - **Music**: click **Add music…**, or drop a file on the Music row, to play one song under the whole video. A video such as an MP4 works too: only its sound is used. Untick **Keep clip sound** to hear only the music.
 
-![Three cards: transition, shape and music](docs/images/step-3-style.svg)
-
 ### 4. Preview
 
 Press **Space** to play the joined video. Click or drag on the coloured strip to jump to any point. Anything you change shows up in the preview straight away.
 
-![A video player above a strip showing three clips and a playhead](docs/images/step-4-preview.svg)
-
 ### 5. Join
 
 Click **Join videos**, choose a name and a place to save, and wait for the progress bar. You get one MP4.
-
-![Three clips going through the Join videos button and coming out as one file](docs/images/step-5-join.svg)
 
 ## FAQ
 
