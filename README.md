@@ -1,3 +1,5 @@
+<p align="center"><img src="docs/images/veexy-logo.png" alt="The Veexy fox logo" width="96" height="96"></p>
+
 # Veexy
 
 A small Mac app that trims video clips and joins them into one longer video, with a live preview.
